@@ -1,6 +1,9 @@
 //! The words that say what a value is: the name of a column, a key or the text
 //! in front of it.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use crate::kind::{Kind, Kinds};
 
 /// How far before a value its label is looked for.
@@ -448,17 +451,45 @@ pub(crate) fn after(text: &[u8], end: usize) -> Label {
     stop.map_or(Label::None, |stop| of_name(&rest[start..start + stop]))
 }
 
+/// What a word, or a few of them together, can mean.
+#[derive(Debug, Clone, Copy, Default)]
+struct Meaning {
+    kinds: Kinds,
+    is_neutral: bool,
+    is_other: bool,
+}
+
+static MEANINGS: LazyLock<HashMap<&[u8], Meaning>> = LazyLock::new(|| {
+    let mut meanings: HashMap<&[u8], Meaning> = HashMap::new();
+    for (kinds, labels) in LABELS {
+        for label in *labels {
+            let known = meanings.entry(label.as_bytes()).or_default();
+            known.kinds = known.kinds.or(*kinds);
+        }
+    }
+    for word in NEUTRAL {
+        meanings.entry(word.as_bytes()).or_default().is_neutral = true;
+    }
+    for word in OTHER {
+        meanings.entry(word.as_bytes()).or_default().is_other = true;
+    }
+    meanings
+});
+
 /// The label in front of the value that starts at `at`.
 pub(crate) fn before(text: &[u8], at: usize) -> Label {
     let words = Words::before(text, at);
-    let words = words.all();
     let mut skipped = 0;
     let (mut met_other, mut names_somebody) = (false, false);
-    for from in 0..words.len() {
+    for from in 0..words.count {
         if skipped > MOST_SKIPPED {
             break;
         }
-        let found = joined(&words[from..]);
+        let word = MEANINGS
+            .get(words.joined(from, 1))
+            .copied()
+            .unwrap_or_default();
+        let found = words.meaning(from);
         if !found.is_empty() {
             let strict = Kinds::only(Kind::Phone).with(Kind::Card);
             let found = if skipped > 0 {
@@ -470,20 +501,19 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
                 return Label::Other;
             }
             // `BSN of customer` is about the number, and `customer` alone is a name.
-            if found == Kinds::only(Kind::Email) && NEUTRAL.contains(&words[from].as_str()) {
+            if found == Kinds::only(Kind::Email) && word.is_neutral {
                 names_somebody = true;
             } else if !found.is_empty() {
                 return Label::Is(found);
             }
         }
-        let word = words[from].as_str();
-        if OTHER.contains(&word) {
-            if from == 0 && word != "id" {
+        if word.is_other {
+            if from == 0 && words.joined(from, 1) != b"id" {
                 return Label::Other;
             }
             met_other = true;
         }
-        if !NEUTRAL.contains(&word) {
+        if !word.is_neutral {
             skipped += 1;
         }
     }
@@ -494,67 +524,77 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
     }
 }
 
-/// The kinds whose label is made of the nearest one to four words.
-fn joined(words: &[String]) -> Kinds {
-    for count in (1..=words.len().min(4)).rev() {
-        let mut all = String::new();
-        for word in words[..count].iter().rev() {
-            all.push_str(word);
-        }
-        let found = LABELS
-            .iter()
-            .filter(|(_, labels)| labels.contains(&all.as_str()))
-            .fold(Kinds::NONE, |found, (kinds, _)| found.or(*kinds));
-        if !found.is_empty() {
-            return found;
-        }
-    }
-    Kinds::NONE
+/// The words before a value without capitals and accents, up to what ends a
+/// field. They stand behind each other, so that several are one piece as well.
+struct Words {
+    letters: [u8; 2 * REACH],
+    /// Where the words start, the nearest first, with the end in front.
+    starts: [usize; MOST_WORDS + 1],
+    count: usize,
 }
 
-/// The words before a value, the nearest first, up to what ends a field.
-struct Words(Vec<String>);
-
 impl Words {
-    fn all(&self) -> &[String] {
-        &self.0
-    }
-
     fn before(text: &[u8], at: usize) -> Self {
         let start = at.saturating_sub(REACH);
         let near = &text[start..at];
         let near = &near[field_start(near)..];
-        let mut words: Vec<String> = Vec::new();
-        let mut word = String::new();
-        let mut was_lower = false;
-        let decoded = String::from_utf8_lossy(near);
-        for character in decoded.chars() {
-            let folded = fold(character);
-            if folded.is_empty() {
-                push(&mut words, &mut word);
-                was_lower = false;
-                continue;
+        let mut letters = [0; 2 * REACH];
+        let mut length = 0;
+        // Where each word starts, the first one first.
+        let mut starts = [0; REACH + 1];
+        let mut count = 0;
+        let (mut was_lower, mut is_inside) = (false, false);
+        for chunk in near.utf8_chunks() {
+            for character in chunk.valid().chars() {
+                let (folded, width) = fold(character);
+                if width == 0 {
+                    (was_lower, is_inside) = (false, false);
+                    continue;
+                }
+                if !is_inside || character.is_uppercase() && was_lower {
+                    starts[count] = length;
+                    count += 1;
+                }
+                is_inside = true;
+                was_lower = character.is_lowercase();
+                letters[length..length + width].copy_from_slice(&folded[..width]);
+                length += width;
             }
-            if character.is_uppercase() && was_lower {
-                push(&mut words, &mut word);
+            if !chunk.invalid().is_empty() {
+                (was_lower, is_inside) = (false, false);
             }
-            was_lower = character.is_lowercase();
-            word.push_str(folded.as_str());
         }
-        push(&mut words, &mut word);
-        if start > 0 && near.len() == at - start && !words.is_empty() {
-            // The first word can be the end of a longer one.
-            words.remove(0);
+        // The first word can be the end of a longer one.
+        let first = usize::from(start > 0 && near.len() == at - start && count > 0);
+        let mut words = Self {
+            letters,
+            starts: [length; MOST_WORDS + 1],
+            count: (count - first).min(MOST_WORDS),
+        };
+        for (at, start) in starts[first..count]
+            .iter()
+            .rev()
+            .take(MOST_WORDS)
+            .enumerate()
+        {
+            words.starts[at + 1] = *start;
         }
-        words.reverse();
-        words.truncate(MOST_WORDS);
-        Self(words)
+        words
     }
-}
 
-fn push(words: &mut Vec<String>, word: &mut String) {
-    if !word.is_empty() {
-        words.push(std::mem::take(word));
+    /// So many words as one, of which the last is this one.
+    fn joined(&self, last: usize, count: usize) -> &[u8] {
+        &self.letters[self.starts[last + count]..self.starts[last]]
+    }
+
+    /// The kinds whose label is made of up to four words that end here.
+    fn meaning(&self, last: usize) -> Kinds {
+        (1..=(self.count - last).min(4))
+            .rev()
+            .filter_map(|count| MEANINGS.get(self.joined(last, count)))
+            .map(|meaning| meaning.kinds)
+            .find(|kinds| !kinds.is_empty())
+            .unwrap_or_default()
     }
 }
 
@@ -581,33 +621,31 @@ fn field_start(text: &[u8]) -> usize {
     0
 }
 
-/// A letter without its accent in lower case, or nothing.
-fn fold(character: char) -> String {
-    let plain = match character {
-        'a'..='z' => return character.to_string(),
-        'A'..='Z' => return character.to_ascii_lowercase().to_string(),
-        _ => character.to_lowercase().next().unwrap_or(character),
+/// A letter without its accent in lower case, and how many bytes of the two are
+/// used. None are for what is not a letter.
+fn fold(character: char) -> ([u8; 2], usize) {
+    let lower = character.to_lowercase().next().unwrap_or(character);
+    let plain = match lower {
+        'a'..='z' => return ([u8::try_from(lower).unwrap_or_default(), 0], 1),
+        '\u{e6}' => return (*b"ae", 2),
+        '\u{df}' => return (*b"ss", 2),
+        '\u{e0}'..='\u{e5}' | '\u{101}' | '\u{105}' => b'a',
+        '\u{e7}' | '\u{107}' | '\u{10d}' => b'c',
+        '\u{10f}' | '\u{111}' => b'd',
+        '\u{e8}'..='\u{eb}' | '\u{119}' | '\u{11b}' => b'e',
+        '\u{ec}'..='\u{ef}' => b'i',
+        '\u{142}' => b'l',
+        '\u{f1}' | '\u{144}' | '\u{148}' => b'n',
+        '\u{f2}'..='\u{f6}' | '\u{f8}' => b'o',
+        '\u{159}' => b'r',
+        '\u{15b}' | '\u{161}' => b's',
+        '\u{165}' => b't',
+        '\u{f9}'..='\u{fc}' | '\u{16f}' => b'u',
+        '\u{fd}' | '\u{ff}' => b'y',
+        '\u{17a}' | '\u{17c}' | '\u{17e}' => b'z',
+        _ => return ([0; 2], 0),
     };
-    let plain = match plain {
-        '\u{e0}'..='\u{e5}' | '\u{101}' | '\u{105}' => "a",
-        '\u{e6}' => "ae",
-        '\u{e7}' | '\u{107}' | '\u{10d}' => "c",
-        '\u{10f}' | '\u{111}' => "d",
-        '\u{e8}'..='\u{eb}' | '\u{119}' | '\u{11b}' => "e",
-        '\u{ec}'..='\u{ef}' => "i",
-        '\u{142}' => "l",
-        '\u{f1}' | '\u{144}' | '\u{148}' => "n",
-        '\u{f2}'..='\u{f6}' | '\u{f8}' => "o",
-        '\u{159}' => "r",
-        '\u{15b}' | '\u{161}' => "s",
-        '\u{165}' => "t",
-        '\u{f9}'..='\u{fc}' | '\u{16f}' => "u",
-        '\u{fd}' | '\u{ff}' => "y",
-        '\u{17a}' | '\u{17c}' | '\u{17e}' => "z",
-        '\u{df}' => "ss",
-        _ => "",
-    };
-    plain.to_owned()
+    ([plain, 0], 1)
 }
 
 #[cfg(test)]

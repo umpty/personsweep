@@ -19,7 +19,7 @@ use self::format::{Format, SAMPLE};
 use self::unpack::Unpacked;
 use self::zip::Checked;
 use crate::detect::{self, Context};
-use crate::finding::{Finding, Place, Position, Reason, Tally};
+use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
 use crate::kind::Kinds;
 use crate::text::{Encoding, Outcome, Reader, Utf8};
 use crate::window::Window;
@@ -240,13 +240,13 @@ impl Opener {
 
     /// Looks for values in the name of a file itself.
     fn name(&mut self, name: &Name) {
-        let mut tally = Tally::default();
+        let (mut tally, slot) = (Tally::default(), Slot::default());
         let path = name.last();
         let part = path
             .rsplit(|byte| *byte == b'/' || cfg!(windows) && *byte == b'\\')
             .next()
             .unwrap_or(&path);
-        let mut at = tally.at(&Place::Name, Position::default());
+        let mut at = tally.at(&Place::Name, &slot, Position::default());
         detect::scan(part, self.settings.kinds, Context::NAME, &mut at);
         self.found(name, tally);
     }

@@ -1,5 +1,9 @@
 //! Phone numbers.
 
+use std::sync::LazyLock;
+
+use aho_corasick::AhoCorasick;
+
 use super::{Hit, Line, Sink, Strength, separator};
 use crate::kind::Kind;
 use crate::label::{self, Label};
@@ -36,21 +40,17 @@ const LENGTHS: &[(&str, usize, usize)] = &[
     ("49", 9, 15),
 ];
 
-const WORDS: &[&[u8]] = &[
-    b"phon",
-    b"fon",
-    b"tel",
-    b"mob",
-    b"gsm",
-    b"msisdn",
-    b"cell",
-    b"handy",
-    b"portable",
-    b"movil",
-    b"puhelin",
-    b"komork",
-    b"whatsapp",
-];
+/// What is in every word for a phone number.
+static WORDS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    let words = [
+        "phon", "fon", "tel", "mob", "gsm", "msisdn", "cell", "handy", "portable", "movil",
+        "puhelin", "komork", "whatsapp",
+    ];
+    let search = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(words);
+    search.expect("a few short words are not too many")
+});
 
 fn is_international(digits: &[u8]) -> bool {
     let digits = String::from_utf8_lossy(digits);
@@ -95,7 +95,8 @@ impl Line<'_> {
         } else {
             begin
         };
-        if !plus && !self.may_be_named() {
+        let may_be_one = plus || self.has_enough(digit) && self.may_be_named();
+        if !may_be_one {
             return None;
         }
         let (mut digits, end) = self.dialled(digit)?;
@@ -136,6 +137,14 @@ impl Line<'_> {
         Some(end)
     }
 
+    /// Whether there are eight digits from here on, with few signs between them.
+    fn has_enough(&self, from: usize) -> bool {
+        let near = self.text[from..].iter().take(24);
+        let near =
+            near.take_while(|byte| !byte.is_ascii_alphabetic() && !b":,;=\"'".contains(byte));
+        near.filter(|byte| byte.is_ascii_digit()).nth(7).is_some()
+    }
+
     /// Whether anything here says that a number is one of a phone. Nearly all
     /// lines are done with this one look.
     fn may_be_named(&mut self) -> bool {
@@ -143,12 +152,7 @@ impl Line<'_> {
             return true;
         }
         let text = self.text;
-        *self.names_phone.get_or_insert_with(|| {
-            let lower = text.to_ascii_lowercase();
-            WORDS
-                .iter()
-                .any(|word| memchr::memmem::find(&lower, word).is_some())
-        })
+        *self.names_phone.get_or_insert_with(|| WORDS.is_match(text))
     }
 
     /// The digits from here on, with the signs that people write between them,

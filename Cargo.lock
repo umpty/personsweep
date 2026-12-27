@@ -806,6 +806,7 @@ dependencies = [
 name = "personsweep"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "clap",
  "clap_complete",
  "clap_mangen",

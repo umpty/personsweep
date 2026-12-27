@@ -1,6 +1,7 @@
 //! What was found in one file, and what was not looked at.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
@@ -115,10 +116,18 @@ pub(crate) struct Position {
     pub character: u64,
 }
 
+/// What was counted in one place, by the number of the kind.
+type Counts = [Option<Box<Count>>; Kind::ALL.len()];
+
+/// Remembers where the counts of a place are, so that they are not looked up for
+/// every number.
+pub(crate) type Slot = Cell<Option<usize>>;
+
 /// Counts what is found in one file.
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
-    counts: HashMap<Place, BTreeMap<Kind, Count>>,
+    places: Vec<(Place, Counts)>,
+    numbers: HashMap<Place, usize>,
     examples: u64,
     hasher: RandomState,
 }
@@ -128,11 +137,13 @@ impl Tally {
     pub(crate) fn at<'tally>(
         &'tally mut self,
         place: &'tally Place,
+        slot: &'tally Slot,
         position: Position,
     ) -> At<'tally> {
         At {
             tally: self,
             place,
+            slot,
             position,
         }
     }
@@ -142,21 +153,27 @@ impl Tally {
         self.examples
     }
 
-    fn count(&mut self, place: &Place, kind: Kind) -> &mut Count {
-        if !self.counts.contains_key(place) {
-            self.counts.insert(place.clone(), BTreeMap::new());
-        }
-        let kinds = self
-            .counts
-            .get_mut(place)
-            .expect("the place was just added");
-        kinds.entry(kind).or_default()
+    fn count(&mut self, place: &Place, slot: &Slot, kind: Kind) -> &mut Count {
+        let number = slot.get().unwrap_or_else(|| {
+            let next = self.places.len();
+            let number = *self.numbers.entry(place.clone()).or_insert(next);
+            if number == next {
+                self.places.push((place.clone(), Counts::default()));
+            }
+            slot.set(Some(number));
+            number
+        });
+        self.places[number].1[kind as usize].get_or_insert_default()
     }
 
     /// The findings, in the order of the file.
     pub(crate) fn findings(self) -> Vec<Finding> {
         let mut findings = Vec::new();
-        for (place, counts) in self.counts {
+        for (place, counts) in self.places {
+            let counts = Kind::ALL.iter().copied().zip(counts);
+            let counts: Vec<(Kind, Box<Count>)> = counts
+                .filter_map(|(kind, count)| Some((kind, count?)))
+                .collect();
             let columns = counts.iter().filter(|(_, count)| count.is_a_column());
             let columns: Kinds = columns.map(|(kind, _)| *kind).collect();
             for (kind, mut count) in counts {
@@ -224,6 +241,7 @@ impl Count {
 pub(crate) struct At<'tally> {
     tally: &'tally mut Tally,
     place: &'tally Place,
+    slot: &'tally Slot,
     position: Position,
 }
 
@@ -243,7 +261,7 @@ impl Sink for At<'_> {
             return;
         }
         let position = self.position(hit.start);
-        let count = self.tally.count(self.place, hit.kind);
+        let count = self.tally.count(self.place, self.slot, hit.kind);
         match hit.strength {
             Strength::Sure => count.sure.add(position),
             _ => count.possible.add(position),
@@ -254,7 +272,7 @@ impl Sink for At<'_> {
         let hash = (!passed.is_empty()).then(|| self.tally.hasher.hash_one(number));
         for kind in tested.iter() {
             let position = self.position;
-            let count = self.tally.count(self.place, kind);
+            let count = self.tally.count(self.place, self.slot, kind);
             count.tested += 1;
             if passed.has(kind) {
                 count.passed.add(position);
@@ -326,14 +344,14 @@ mod tests {
     use crate::detect::{Context, scan};
 
     fn tally(lines: &[String]) -> Vec<Finding> {
-        let mut tally = Tally::default();
+        let (mut tally, slot) = (Tally::default(), Slot::default());
         for (row, line) in lines.iter().enumerate() {
             let position = Position {
                 line: row as u64 + 1,
                 row: row as u64,
                 character: 0,
             };
-            let mut at = tally.at(&Place::Text, position);
+            let mut at = tally.at(&Place::Text, &slot, position);
             scan(line.as_bytes(), Kinds::all(), Context::TEXT, &mut at);
         }
         tally.findings()

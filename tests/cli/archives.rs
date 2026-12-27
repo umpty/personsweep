@@ -160,16 +160,15 @@ fn a_damaged_archive_never_counts_as_read() {
     let run = place.run(&["scan", "--json", "."]);
     run.shows_nothing();
     assert_eq!(run.code, Some(1));
+    let path = |line: &serde_json::Value| line["path"].to_string().replace("\\\\", "/");
     let mut complete = std::collections::HashMap::new();
     for line in run.of("finding") {
-        *complete.entry(line["path"].to_string()).or_insert(0) +=
-            line["values"].as_u64().unwrap_or(0);
+        *complete.entry(path(&line)).or_insert(0) += line["values"].as_u64().unwrap_or(0);
     }
-    let unread: Vec<String> = run
-        .of("not_read")
-        .iter()
-        .map(|line| line["path"].to_string())
-        .collect();
+    let is_of = |path: &str, name: &str| {
+        path.contains(&format!("{name}\"")) || path.contains(&format!("{name}!"))
+    };
+    let unread: Vec<String> = run.of("not_read").iter().map(path).collect();
     let silent: Vec<String> = place
         .names()
         .into_iter()
@@ -177,7 +176,7 @@ fn a_damaged_archive_never_counts_as_read() {
         .filter(|name| {
             !complete
                 .iter()
-                .any(|(path, values)| path.contains(name.as_str()) && *values == 4)
+                .any(|(path, values)| is_of(path, name) && *values == 4)
         })
         .collect();
     // The first bytes alone say nothing about a format, so this is an empty or a short text.

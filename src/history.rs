@@ -18,7 +18,7 @@ use gix_odb::HeaderExt;
 use gix_odb::store::init::Options;
 
 use crate::detect::{self, Context};
-use crate::finding::{Finding, Place, Position, Reason, Tally};
+use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
 use crate::open::{self, Commit, Name, Report, Settings};
 
 /// The largest version of a file that is read. All of it has to be in memory.
@@ -319,7 +319,7 @@ fn objects(
 /// Looks at the message of a commit or a tag. Its authors sign it with their
 /// addresses, so these are never sure.
 fn message(text: &[u8], id: &ObjectId, file: &Arc<Path>, settings: Settings, report: &mut Report) {
-    let mut tally = Tally::default();
+    let (mut tally, slot) = (Tally::default(), Slot::default());
     let context = Context {
         names_authors: true,
         ..Context::TEXT
@@ -334,7 +334,7 @@ fn message(text: &[u8], id: &ObjectId, file: &Arc<Path>, settings: Settings, rep
             line,
             settings.kinds,
             context,
-            &mut tally.at(&Place::Message, position),
+            &mut tally.at(&Place::Message, &slot, position),
         );
     }
     report.examples += tally.examples();

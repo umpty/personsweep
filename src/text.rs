@@ -11,7 +11,7 @@ use self::columns::Layout;
 pub(crate) use self::encoding::{Encoding, Utf8};
 use self::sql::Dump;
 use crate::detect::{self, Context};
-use crate::finding::{Place, Position, Tally};
+use crate::finding::{Place, Position, Slot, Tally};
 use crate::kind::Kinds;
 use crate::label::{self, Label};
 use crate::window::Window;
@@ -68,6 +68,7 @@ impl<'tally, R: Read> Reader<'tally, R> {
         }
         let layout = Layout::of(self.window.peek(SAMPLE)?);
         let mut dump = Dump::default();
+        let slot = Slot::default();
         if let Some(layout) = layout {
             self.columns(&layout)?;
         }
@@ -98,7 +99,7 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 text,
                 self.kinds,
                 context,
-                &mut self.tally.at(&Place::Text, position),
+                &mut self.tally.at(&Place::Text, &slot, position),
             );
             dump.notice(text);
             if piece.is_last {
@@ -141,7 +142,7 @@ impl<'tally, R: Read> Reader<'tally, R> {
             value,
             self.kinds,
             context,
-            &mut self.tally.at(&column.place, position),
+            &mut self.tally.at(&column.place, &column.slot, position),
         );
     }
 }
@@ -149,12 +150,14 @@ impl<'tally, R: Read> Reader<'tally, R> {
 /// A column and what its name says.
 struct Column {
     place: Place,
+    slot: Slot,
     label: Label,
 }
 
 impl Column {
     fn new(table: Option<&Arc<str>>, name: Option<&str>, number: usize) -> Self {
         Self {
+            slot: Slot::default(),
             label: name.map_or(Label::None, |name| label::of_name(name.as_bytes())),
             place: Place::Column {
                 table: table.cloned(),
@@ -181,8 +184,12 @@ fn statement_start(text: &[u8]) -> Vec<u8> {
 
 /// How many bytes there are that text does not have.
 fn strange(text: &[u8]) -> u64 {
-    let is_strange = |byte: &&u8| matches!(byte, 1..=8 | 14..=26 | 28..=31 | 127);
-    text.iter().filter(is_strange).count() as u64
+    // In groups that a processor adds up at once.
+    let one = |byte: u8| {
+        u8::from(byte.wrapping_sub(1) < 31 && !matches!(byte, 9..=13 | 27) || byte == 127)
+    };
+    let few = |group: &[u8]| u64::from(group.iter().fold(0, |sum: u8, byte| sum + one(*byte)));
+    text.chunks(128).map(few).sum()
 }
 
 #[cfg(test)]

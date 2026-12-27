@@ -2,6 +2,8 @@
 //!
 //! Every function takes the value without separators, in upper case.
 
+use std::sync::LazyLock;
+
 use crate::kind::Kind;
 
 /// The structure of the national part of an IBAN, from the registry of SWIFT.
@@ -19,11 +21,24 @@ ST4n4n11n2n SV4a20n TL3n14n2n TN2n3n13n2n TR5n1n16c UA6n19c VA3n15n VG4a16n XK4n
 /// The shortest IBAN in the registry.
 pub(crate) const SHORTEST_IBAN: usize = 15;
 
+/// The structures by their countries, for 26 times 26 codes.
+static STRUCTURES: LazyLock<Vec<Option<&str>>> = LazyLock::new(|| {
+    let mut structures = vec![None; 26 * 26];
+    for entry in IBANS.split(' ') {
+        if let Some(place) = place(entry.as_bytes()) {
+            structures[place] = Some(&entry[2..]);
+        }
+    }
+    structures
+});
+
+fn place(country: &[u8]) -> Option<usize> {
+    let letter = |at: usize| country.get(at).filter(|byte| byte.is_ascii_uppercase());
+    Some(usize::from(letter(0)? - b'A') * 26 + usize::from(letter(1)? - b'A'))
+}
+
 fn structure(country: &[u8]) -> Option<&'static str> {
-    IBANS
-        .split(' ')
-        .find(|entry| entry.as_bytes().starts_with(country))
-        .map(|entry| &entry[2..])
+    STRUCTURES[place(country)?]
 }
 
 fn parts(structure: &'static str) -> impl Iterator<Item = (usize, u8)> {

@@ -103,10 +103,12 @@ impl Kinds {
     }
 
     pub(crate) fn iter(self) -> impl Iterator<Item = Kind> {
-        Kind::ALL
-            .iter()
-            .copied()
-            .filter(move |kind| self.has(*kind))
+        let mut rest = self.0;
+        std::iter::from_fn(move || {
+            let at = rest.trailing_zeros() as usize;
+            rest &= rest.wrapping_sub(1);
+            Kind::ALL.get(at).copied()
+        })
     }
 }
 

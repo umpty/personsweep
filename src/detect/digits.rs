@@ -6,6 +6,8 @@ use crate::check::{self, passes};
 use crate::kind::{Kind, Kinds};
 use crate::label::Label;
 
+/// The longest number without separators, that of a card.
+const LONGEST_NUMBER: usize = 19;
 /// The most parts a number is written in.
 const MOST_PARTS: usize = 9;
 
@@ -224,7 +226,7 @@ impl Line<'_> {
                 return None;
             }
         }
-        if word.len() > 19 {
+        if word.len() > LONGEST_NUMBER {
             return None;
         }
         self.unbroken_number(start, end, sink)
@@ -305,34 +307,44 @@ impl Line<'_> {
         if kinds.is_empty() || self.is_part_of_number(start, end) {
             return None;
         }
-        let value = word.to_ascii_uppercase();
-        let passed: Kinds = kinds.iter().filter(|kind| passes(*kind, &value)).collect();
-        let counted = checked(kinds, &value);
+        let mut value = [0; LONGEST_NUMBER];
+        let value = &mut value[..word.len()];
+        value.copy_from_slice(word);
+        value.make_ascii_uppercase();
+        let value = &*value;
+        let passed: Kinds = kinds.iter().filter(|kind| passes(*kind, value)).collect();
+        let counted = checked(kinds, value);
         if passed.is_empty() {
-            sink.counted(counted, NONE, &value);
+            sink.counted(counted, NONE, value);
             return None;
         }
         let label = self.label(start, end);
+        // The number of a session can look like an Italian code by chance.
+        let is_hexadecimal = value.len() > 12 && value.iter().all(u8::is_ascii_hexdigit);
         let found = Found {
             start,
             end,
-            value: &value,
+            value,
             passed,
-            certain: CERTAIN_WORDS.and(passed),
+            certain: if is_hexadecimal {
+                NONE
+            } else {
+                CERTAIN_WORDS.and(passed)
+            },
         };
         let is_named = matches!(label, Label::Is(named) if !named.and(passed).is_empty());
         if !is_named && self.is_part_of_code(start, end) {
             return None;
         }
         if !is_named && !found.is_example() {
-            sink.counted(counted, passed.and(counted), &value);
+            sink.counted(counted, passed.and(counted), value);
         }
         found.tell(label, sink).then_some(end)
     }
 
     fn written_number(&mut self, start: usize, end: usize, sink: &mut impl Sink) -> Option<usize> {
         // Nothing in the table starts with another length.
-        if !matches!(end - start, 1..=4 | 6..=8 | 13) {
+        if !matches!(end - start, 1..=4 | 6..=8 | 13) || !self.may_have_parts(start, end) {
             return None;
         }
         let parts = Parts::read(self.text, start, end);
@@ -374,6 +386,24 @@ impl Line<'_> {
             }
         }
         None
+    }
+
+    /// Whether the length of the second part can follow that of the first, which is
+    /// how most dates and versions are told apart at once.
+    fn may_have_parts(&self, start: usize, end: usize) -> bool {
+        let rest = &self.text[end..];
+        let gap = match rest.first() {
+            Some(b'+') => 1,
+            Some(_) => separator(rest),
+            None => 0,
+        };
+        let next = rest[gap..]
+            .iter()
+            .take(8)
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        let is_known = |form: &Form| form.parts[0] == end - start && form.parts[1] == next;
+        gap > 0 && next > 0 && (FORMS.iter().any(is_known))
     }
 
     /// The Finnish code has a separator that belongs to it.

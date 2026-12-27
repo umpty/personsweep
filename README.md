@@ -109,8 +109,8 @@ Without a label Danish numbers are never sure, because they have no check digit 
 
 | Numbers that belong to nobody | Reported as sure | As possible |
 |---|---|---|
-| 20 million in tables: orders, barcodes, times, UUIDs and more | 0 | 0 |
-| The same 20 million in a log | 0 | 1.8 million |
+| 24 million in tables: orders, barcodes, times, sessions and more | 0 | 0 |
+| The same 24 million in a log | 0 | 1.8 million |
 
 These sets have what we thought of. Real files have more, so look at what is found, and do not take an empty result as proof.
 
