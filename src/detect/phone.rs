@@ -1,0 +1,195 @@
+//! Phone numbers.
+
+use std::sync::LazyLock;
+
+use aho_corasick::AhoCorasick;
+
+use super::{Hit, Line, Sink, Strength, separator};
+use crate::kind::Kind;
+use crate::label::{self, Label};
+
+/// The countries of the world by the first digits of their numbers.
+const COUNTRIES: &str = "1 7 20 211 212 213 216 218 220 221 222 223 224 225 226 227 228 229 230 231 232 233 \
+234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 \
+263 264 265 266 267 268 269 27 290 291 297 298 299 30 31 32 33 34 350 351 352 353 354 355 356 357 358 359 36 370 \
+371 372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 39 40 41 420 421 423 43 44 45 46 47 48 49 500 501 \
+502 503 504 505 506 507 508 509 51 52 53 54 55 56 57 58 590 591 592 593 594 595 596 597 598 599 60 61 62 63 64 65 \
+66 670 672 673 674 675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 81 82 84 850 852 853 855 \
+856 86 880 886 90 91 92 93 94 95 960 961 962 963 964 965 966 967 968 970 971 972 973 974 975 976 977 98 992 993 \
+994 995 996 998";
+
+/// How many digits a number has with its country, where that is known better
+/// than 8 to 15.
+const LENGTHS: &[(&str, usize, usize)] = &[
+    ("1", 11, 11),
+    ("31", 11, 12),
+    ("32", 10, 11),
+    ("33", 11, 11),
+    ("34", 11, 11),
+    ("351", 12, 12),
+    ("353", 10, 12),
+    ("358", 8, 13),
+    ("39", 9, 13),
+    ("420", 12, 12),
+    ("421", 12, 12),
+    ("43", 9, 15),
+    ("44", 11, 12),
+    ("45", 10, 10),
+    ("46", 9, 12),
+    ("48", 11, 11),
+    ("49", 9, 15),
+];
+
+/// What is in every word for a phone number.
+static WORDS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    let words = [
+        "phon", "fon", "tel", "mob", "gsm", "msisdn", "cell", "handy", "portable", "movil",
+        "puhelin", "komork", "whatsapp",
+    ];
+    let search = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(words);
+    search.expect("a few short words are not too many")
+});
+
+fn is_international(digits: &[u8]) -> bool {
+    let digits = String::from_utf8_lossy(digits);
+    let known = COUNTRIES
+        .split(' ')
+        .any(|country| digits.starts_with(country));
+    let fits = LENGTHS
+        .iter()
+        .find(|(country, ..)| digits.starts_with(country))
+        .map_or((8..=15).contains(&digits.len()), |(_, least, most)| {
+            (*least..=*most).contains(&digits.len())
+        });
+    known && fits && !is_filler(digits.as_bytes())
+}
+
+fn is_filler(digits: &[u8]) -> bool {
+    let last = digits.len().saturating_sub(6);
+    digits[last..].iter().all(|digit| *digit == b'0')
+}
+
+impl Line<'_> {
+    /// Looks for a phone number that starts at this word, and returns its end.
+    pub(super) fn phone(
+        &mut self,
+        start: usize,
+        digit: usize,
+        sink: &mut impl Sink,
+    ) -> Option<usize> {
+        if !self.kinds.has(Kind::Phone) || start != digit && start + 1 != digit {
+            return None;
+        }
+        // `%2B` is a plus in an address, and its last letter belongs to the word.
+        let before = &self.text[..digit];
+        let encoded = before.ends_with(b"%2B") || before.ends_with(b"%2b");
+        let plus = before.ends_with(b"+") || encoded;
+        if start != digit && !encoded {
+            return None;
+        }
+        let begin = digit - if encoded { 3 } else { usize::from(plus) };
+        let begin = if self.text[..begin].ends_with(b"(") {
+            begin - 1
+        } else {
+            begin
+        };
+        let may_be_one = plus || self.has_enough(digit) && self.may_be_named();
+        if !may_be_one {
+            return None;
+        }
+        let (mut digits, end) = self.dialled(digit)?;
+        if self
+            .text
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'@')
+        {
+            return None;
+        }
+        let says = matches!(
+            label::before(self.text, begin).or(label::after(self.text, end)).or(self.context.label),
+            Label::Is(kinds) if kinds.has(Kind::Phone)
+        );
+        let international = plus && is_international(&digits);
+        if !plus && digits.starts_with(b"00") {
+            digits.drain(..2);
+        }
+        let national = says && (8..=15).contains(&digits.len()) && !is_filler(&digits);
+        if !international && !national {
+            return None;
+        }
+        // The sign at the start of a line is that of a difference between files.
+        let is_added = plus && begin == 0 && !self.context.is_cell && !self.context.is_name;
+        let strength = if says || self.context.is_cell || self.has_time() && !is_added {
+            Strength::Sure
+        } else if is_added {
+            return None;
+        } else {
+            Strength::Possible
+        };
+        sink.hit(Hit {
+            kind: Kind::Phone,
+            start: begin,
+            end,
+            strength,
+        });
+        Some(end)
+    }
+
+    /// Whether there are eight digits from here on, with few signs between them.
+    fn has_enough(&self, from: usize) -> bool {
+        let near = self.text[from..].iter().take(24);
+        let near =
+            near.take_while(|byte| !byte.is_ascii_alphabetic() && !b":,;=\"'".contains(byte));
+        near.filter(|byte| byte.is_ascii_digit()).nth(7).is_some()
+    }
+
+    /// Whether anything here says that a number is one of a phone. Nearly all
+    /// lines are done with this one look.
+    fn may_be_named(&mut self) -> bool {
+        if self.context.label.says(Kind::Phone) {
+            return true;
+        }
+        let text = self.text;
+        *self.names_phone.get_or_insert_with(|| WORDS.is_match(text))
+    }
+
+    /// The digits from here on, with the signs that people write between them,
+    /// and where they end.
+    fn dialled(&self, from: usize) -> Option<(Vec<u8>, usize)> {
+        let mut digits = Vec::new();
+        let (mut at, mut end) = (from, from);
+        while let Some(byte) = self.text.get(at) {
+            if byte.is_ascii_digit() {
+                digits.push(*byte);
+                if digits.len() > 17 {
+                    return None;
+                }
+                at += 1;
+                end = at;
+                continue;
+            }
+            let gap = match byte {
+                b'(' | b')' => 1,
+                b'_' => 0,
+                _ => separator(&self.text[at..]),
+            };
+            // Two signs at most between digits, as in `(0)` and `) `.
+            if gap == 0 || at - end > 3 {
+                break;
+            }
+            at += gap;
+        }
+        // The zero in `+31 (0)6` is not dialled with the country.
+        let written = &self.text[from..end];
+        if let Some(zero) = memchr::memmem::find(written, b"(0)") {
+            let count = written[..zero]
+                .iter()
+                .filter(|byte| byte.is_ascii_digit())
+                .count();
+            digits.remove(count);
+        }
+        Some((digits, end))
+    }
+}

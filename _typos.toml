@@ -1,0 +1,10 @@
+[default.extend-words]
+caf = "caf"
+conectix = "conectix"
+ba = "ba"
+
+[default]
+extend-ignore-re = ["\\b[A-Z]{2}[0-9]+[nac].*"]
+
+[files]
+extend-exclude = ["src/label.rs", "src/detect/domains.txt", "src/detect/example.rs", "tests/accuracy/make.py"]

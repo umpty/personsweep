@@ -1,15 +1,17 @@
+//! Finds personal data in files, archives, dumps and repositories, and never
+//! shows it.
 #![forbid(unsafe_code)]
 
-pub fn greet(name: &str) -> String {
-    format!("hello, {name}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn greets() {
-        assert_eq!(greet("world"), "hello, world");
-    }
-}
+mod accept;
+mod check;
+pub mod cli;
+mod detect;
+mod finding;
+mod history;
+mod kind;
+mod label;
+mod open;
+mod run;
+mod shown;
+mod text;
+mod window;
