@@ -67,7 +67,7 @@ impl<R: Read> Document<R> {
             (State::Entity, b';') => {
                 if let Some(character) = entity(&self.held) {
                     self.ready
-                        .extend(character.encode_utf8(&mut [0; 4]).bytes())
+                        .extend(character.encode_utf8(&mut [0; 4]).bytes());
                 } else {
                     self.release();
                     self.ready.push(byte);

@@ -121,6 +121,20 @@ fn a_date_with_four_digits_is_not_sure() {
 }
 
 #[test]
+fn codes_that_pass_by_chance_are_not_sure() {
+    assert_eq!(sure("session be74999000000012"), []);
+    assert_eq!(sure("code 990000001ZZ4"), []);
+    assert_eq!(
+        sure("iban be74999000000012"),
+        one(Kind::Iban, "be74999000000012")
+    );
+    assert_eq!(
+        sure("paid to BE74999000000012"),
+        one(Kind::Iban, "BE74999000000012")
+    );
+}
+
+#[test]
 fn drawings_and_decimals_are_no_numbers_of_people() {
     for text in [
         "c 1.5,7.6894977 c 2",

@@ -110,10 +110,7 @@ fn unbroken(word: &[u8]) -> Kinds {
 }
 
 /// Forms without separators that no other word looks like.
-const CERTAIN_WORDS: Kinds = Kinds::only(Kind::FiHetu)
-    .with(Kind::ItCf)
-    .with(Kind::PtCc)
-    .with(Kind::Iban);
+const CERTAIN_WORDS: Kinds = Kinds::only(Kind::FiHetu).with(Kind::ItCf);
 
 /// Numbers that say nothing at all without a label, because nearly everything
 /// of that length passes.
@@ -273,8 +270,15 @@ impl Line<'_> {
         if !passes(Kind::Iban, &value) || self.is_part_of_code(start, end) {
             return None;
         }
+        let written = &self.text[start..end];
+        let is_hexadecimal = written.iter().all(u8::is_ascii_hexdigit)
+            && written[0].is_ascii_lowercase()
+            && !self.label(start, end).says(Kind::Iban);
         let strength = if is_example(Kind::Iban, &value) {
             Strength::Example
+        } else if is_hexadecimal {
+            // The number of a session, by chance.
+            Strength::Possible
         } else {
             Strength::Sure
         };
