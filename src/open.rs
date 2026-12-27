@@ -21,7 +21,7 @@ use self::zip::Checked;
 use crate::detect::{self, Context};
 use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
 use crate::kind::Kinds;
-use crate::text::{Encoding, Outcome, Reader, Utf8};
+use crate::text::{self, Document, Encoding, Outcome, Reader, Utf8};
 use crate::window::Window;
 
 /// How deep archives inside archives are opened.
@@ -271,6 +271,14 @@ impl Opener {
             return self.unread(name, Reason::TooDeep);
         }
         match format {
+            Format::Text
+                if name
+                    .inside
+                    .last()
+                    .is_some_and(|member| text::is_document(member)) =>
+            {
+                self.text(name, Window::new(Document::new(window)), false);
+            }
             Format::Text => self.text(name, window, false),
             Format::Unknown => self.text(name, window, true),
             Format::Wide(encoding) => self.wide(name, window, encoding),
@@ -295,7 +303,16 @@ impl Opener {
     fn text(&mut self, name: &Name, window: Window<impl Read>, is_binary: bool) {
         let mut tally = Tally::default();
         let kinds = self.settings.kinds;
-        let result = Reader::new(window, kinds, names_authors(name), &mut tally).read();
+        let context = Context {
+            names_authors: names_authors(name),
+            // The cells of a spreadsheet are kept as text.
+            is_cell: name
+                .inside
+                .last()
+                .is_some_and(|member| text::is_sheet(member)),
+            ..Context::TEXT
+        };
+        let result = Reader::new(window, kinds, context, &mut tally).read();
         self.found(name, tally);
         self.report.files += 1;
         match result {

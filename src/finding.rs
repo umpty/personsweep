@@ -8,6 +8,8 @@ use std::sync::Arc;
 use crate::detect::{Hit, Sink, Strength};
 use crate::kind::{Kind, Kinds};
 
+/// Places that are counted apart. What is in others is counted as text.
+const MOST_PLACES: usize = 100_000;
 /// The numbers of the first lines that are kept for each finding.
 pub(crate) const MOST_LINES: usize = 20;
 /// A column is what its numbers are when at least this many different ones pass
@@ -154,6 +156,12 @@ impl Tally {
     }
 
     fn count(&mut self, place: &Place, slot: &Slot, kind: Kind) -> &mut Count {
+        // A dump with more tables than any database has is made to fill the memory.
+        let place = if self.places.len() < MOST_PLACES {
+            place
+        } else {
+            &Place::Text
+        };
         let number = slot.get().unwrap_or_else(|| {
             let next = self.places.len();
             let number = *self.numbers.entry(place.clone()).or_insert(next);
@@ -268,10 +276,10 @@ impl Sink for At<'_> {
         }
     }
 
-    fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8]) {
+    fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8], start: usize) {
         let hash = (!passed.is_empty()).then(|| self.tally.hasher.hash_one(number));
         for kind in tested.iter() {
-            let position = self.position;
+            let position = self.position(start);
             let count = self.tally.count(self.place, self.slot, kind);
             count.tested += 1;
             if passed.has(kind) {

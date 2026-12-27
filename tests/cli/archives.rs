@@ -205,3 +205,24 @@ fn large_bzip2_files_are_read_whole() {
         serde_json::json!([1, 30_002])
     );
 }
+
+/// Made by python-docx and openpyxl. The account in the letter is written in
+/// several pieces, because one of them is in another style.
+#[test]
+fn documents_are_read() {
+    let run = scan("letter.docx");
+    let text = "letter.docx!/word/document.xml | text";
+    assert_eq!(
+        found(&run),
+        [format!("{text} | nl-bsn 1"), format!("{text} | iban 1")]
+    );
+    let run = scan("numeric.xlsx");
+    let found = found(&run);
+    assert_eq!(
+        found,
+        [
+            "numeric.xlsx!/xl/worksheets/sheet1.xml | text | nl-bsn 30",
+            "numeric.xlsx!/xl/worksheets/sheet1.xml | text | email 30"
+        ]
+    );
+}

@@ -6,7 +6,7 @@ impl Sink for Hits {
     fn hit(&mut self, hit: Hit) {
         self.0.push(hit);
     }
-    fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8]) {}
+    fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8], _: usize) {}
 }
 
 fn hits_in(text: &str, context: Context) -> Vec<(Kind, String, Strength)> {
@@ -118,6 +118,18 @@ fn a_date_with_four_digits_is_not_sure() {
         sure("handled 010100-901H"),
         one(Kind::FiHetu, "010100-901H")
     );
+}
+
+#[test]
+fn drawings_and_decimals_are_no_numbers_of_people() {
+    for text in [
+        "c 1.5,7.6894977 c 2",
+        "7.6894977C",
+        "12.345,678 z",
+        "4000 0000-0000 0101",
+    ] {
+        assert_eq!(sure(text), [], "{text}");
+    }
 }
 
 #[test]

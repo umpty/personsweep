@@ -61,6 +61,14 @@ const CLOSED: &[(&[u8], &str)] = &[
         b"PACK\0\0\0",
         "the objects of a Git repository. Scan the repository itself, unpacked",
     ),
+    (
+        b"\xfftOc",
+        "the objects of a Git repository. Scan the repository itself, unpacked",
+    ),
+    (
+        b"MIDX",
+        "the objects of a Git repository. Scan the repository itself, unpacked",
+    ),
     (b"REDIS0", "a dump of Redis"),
     (b"QFI\xfb", "the disk of a virtual machine"),
     (b"KDMV", "the disk of a virtual machine"),
@@ -88,11 +96,19 @@ const MEDIA: &[(&[u8], &str)] = &[
     (b"MM\0*", "picture"),
     (b"8BPS", "picture"),
     (b"\0\0\x01\0", "picture"),
-    (b"ID3", "sound"),
+    (b"ID3\x02", "sound"),
+    (b"ID3\x03", "sound"),
+    (b"ID3\x04", "sound"),
     (b"fLaC", "sound"),
     (b"OggS", "sound"),
     (b"\x1aE\xdf\xa3", "film"),
     (b"\0\0\x01\xba", "film"),
+    (b"\xff\xfb", "sound"),
+    (b"\xff\xf3", "sound"),
+    (b"\xff\xf2", "sound"),
+    (b"\0\0\0\x0cjP  ", "picture"),
+    (b"\0\0\0\x01Bud1", "Finder file"),
+    (b"\0\x05\x16\x07", "Finder file"),
     (b"wOFF", "font"),
     (b"wOF2", "font"),
     (b"\0\x01\0\0\0", "font"),
@@ -110,12 +126,14 @@ const MEDIA: &[(&[u8], &str)] = &[
 
 impl Format {
     pub(super) fn of(sample: &[u8]) -> Self {
-        let starts = |table: &'static [(&'static [u8], &'static str)]| {
-            table
-                .iter()
-                .find(|(magic, _)| sample.starts_with(magic))
-                .map(|(_, what)| *what)
+        let find = |table: &'static [(&'static [u8], &'static str)],
+                    is_sought: fn(&[u8]) -> bool| {
+            let mut known = table.iter().filter(|(magic, _)| is_sought(magic));
+            let found = known.find(|(magic, _)| sample.starts_with(magic));
+            found.map(|(_, what)| *what)
         };
+        // A mark of plain letters can be the start of a text as well.
+        let is_clear = |magic: &[u8]| !magic.iter().all(u8::is_ascii_graphic);
         match sample {
             [0x1f, 0x8b, 8, ..] => return Self::Gzip,
             [b'B', b'Z', b'h', b'1'..=b'9', rest @ ..]
@@ -137,18 +155,25 @@ impl Format {
                 _ => {}
             },
             [_, _, _, _, b'f', b't', b'y', b'p', ..] => return Self::Media("film"),
+            // What Python makes of a program.
+            [_, b'\r', b'\r', b'\n', ..] => return Self::Media("program"),
+            // Translations, which are plain text with zeros between them.
+            [0xde, 0x12, 0x04, 0x95, ..] | [0x95, 0x04, 0x12, 0xde, ..] => return Self::Text,
             _ => {}
         }
         if tar::is_header(sample) {
             return Self::Tar;
         }
-        if let Some(what) = starts(CLOSED) {
+        if let Some(what) = find(CLOSED, |_| true) {
             return Self::Closed(what);
+        }
+        if let Some(what) = find(MEDIA, is_clear) {
+            return Self::Media(what);
         }
         if is_text(sample) {
             return Self::Text;
         }
-        if let Some(what) = starts(MEDIA) {
+        if let Some(what) = find(MEDIA, |_| true) {
             return Self::Media(what);
         }
         if let Some(encoding) = Encoding::of(sample) {
@@ -183,7 +208,9 @@ fn is_text(sample: &[u8]) -> bool {
         || sample[..zeros.min(sample.len())]
             .iter()
             .all(|byte| *byte == 0);
-    !is_wide && is_dense && strange * 50 <= used && foreign * 10 <= used * 3
+    // Without any strange byte many foreign ones are letters, such as Greek ones.
+    let is_letters = foreign * 10 <= used * 3 || strange == 0 && zeros == 0 && used >= 64;
+    !is_wide && is_dense && strange * 50 <= used && is_letters
 }
 
 #[cfg(test)]
@@ -202,6 +229,9 @@ mod tests {
             (b"BZh9 is how a text can start", Format::Text),
             (b"MZ is a text too, just as GIF89", Format::Text),
             (b"PK\x05\x06", Format::Zip),
+            (b"ID3 is how a text can start", Format::Text),
+            (b"ID3\x03\0\0\0\0\0\0TIT2", Format::Media("sound")),
+            (&[0xc3; 200], Format::Text),
             (b"\x89PNG\r\n\x1a\n\0\0\0\x0d", Format::Media("picture")),
             (b"%PDF-1.7\n", Format::Closed("a PDF")),
             (b"\x01\x02\x03\x04\x05\x06\x07", Format::Unknown),

@@ -63,7 +63,7 @@ pub(crate) trait Sink {
 
     /// A number that has the length of these kinds, without separators or a
     /// label. How many of them pass the check tells what a column is.
-    fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8]);
+    fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8], start: usize);
 }
 
 /// Looks for the kinds in the text, which is one line, one value or a part of
@@ -142,16 +142,19 @@ impl Line<'_> {
     /// Whether the line has a time in it, as those of logs do.
     fn has_time(&mut self) -> bool {
         *self.has_time.get_or_insert_with(|| {
-            let is_time = |part: &[u8]| {
-                part.iter().zip(b"00:00:00").all(|(byte, form)| match form {
-                    b':' => *byte == b':',
-                    _ => byte.is_ascii_digit(),
-                })
-            };
             let start = &self.text[..self.text.len().min(200)];
             start.windows(8).any(is_time)
         })
     }
+}
+
+/// Whether this is a time with seconds, such as `10:00:00`.
+pub(crate) fn is_time(text: &[u8]) -> bool {
+    let fits = |(byte, form): (&u8, &u8)| match form {
+        b':' => *byte == b':',
+        _ => byte.is_ascii_digit(),
+    };
+    text.len() == 8 && text.iter().zip(b"00:00:00").all(fits)
 }
 
 /// The length of the separator at the start of this text: one between the parts

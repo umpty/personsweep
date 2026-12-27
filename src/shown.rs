@@ -16,7 +16,7 @@ impl Sink for Spots {
         self.0.push((hit.start, hit.end));
     }
 
-    fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8]) {}
+    fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8], _: usize) {}
 }
 
 /// All that is written like a mail address, also when something behind it makes

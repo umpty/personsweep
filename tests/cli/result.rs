@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 
 use serde_json::Value;
 
@@ -114,6 +115,19 @@ fn the_result_goes_to_a_file_that_others_cannot_read() {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+    assert_eq!(place.names(), ["a.csv", "result.json"]);
+    // A run that is stopped leaves nothing behind.
+    let mut child = place
+        .command(&["scan", "--output", "stopped.json", "-"])
+        .spawn()
+        .expect("the program starts");
+    // More than a pipe holds, so the program is reading when this ends.
+    let mut stdin = child.stdin.take().expect("stdin is a pipe");
+    stdin
+        .write_all(&vec![b'x'; 1 << 20])
+        .expect("the program reads");
+    child.kill().expect("the program is stopped");
+    child.wait().expect("the program ends");
     assert_eq!(place.names(), ["a.csv", "result.json"]);
     let run = place.run(&["scan", "--output", "nope/result", "a.csv"]);
     assert_eq!(run.code, Some(3));

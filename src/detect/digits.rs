@@ -20,6 +20,19 @@ struct Form {
     certain: Kinds,
 }
 
+impl Form {
+    /// Whether people write these signs between the parts: the same everywhere, or
+    /// another one behind the date of birth and in front of the last letter.
+    fn fits(&self, signs: &[u8]) -> bool {
+        let same = match self.parts {
+            [2, 2, 2, 3, 2] | [2, 3, 3, 1] => 2,
+            [6, 3, 2] => 1,
+            _ => signs.len(),
+        };
+        signs[..same].iter().all(|sign| *sign == signs[0])
+    }
+}
+
 const fn form(parts: &'static [usize], kinds: Kinds, certain: Kinds) -> Form {
     Form {
         parts,
@@ -315,7 +328,7 @@ impl Line<'_> {
         let passed: Kinds = kinds.iter().filter(|kind| passes(*kind, value)).collect();
         let counted = checked(kinds, value);
         if passed.is_empty() {
-            sink.counted(counted, NONE, value);
+            sink.counted(counted, NONE, value, start);
             return None;
         }
         let label = self.label(start, end);
@@ -337,7 +350,7 @@ impl Line<'_> {
             return None;
         }
         if !is_named && !found.is_example() {
-            sink.counted(counted, passed.and(counted), value);
+            sink.counted(counted, passed.and(counted), value, start);
         }
         found.tell(label, sink).then_some(end)
     }
@@ -362,6 +375,10 @@ impl Line<'_> {
                 continue;
             }
             let value = parts.joined(self.text, count);
+            if form.parts == [1, 7, 1] && value[0].is_ascii_digit() {
+                // A decimal and a letter, as in the drawings of a web page.
+                continue;
+            }
             let value = with_sign(&value, form, parts.signs[0]);
             let passed: Kinds = kinds.iter().filter(|kind| passes(*kind, &value)).collect();
             if passed.is_empty() {
@@ -467,9 +484,7 @@ impl Line<'_> {
     fn goes_on(&self, parts: &Parts, form: &Form, start: usize) -> bool {
         let count = form.parts.len();
         let sign = parts.signs[0];
-        if form.kinds == one(Kind::Card)
-            && parts.signs[..count - 1].iter().any(|other| *other != sign)
-        {
+        if !form.fits(&parts.signs[..count - 1]) {
             return true;
         }
         if self.context.is_name {

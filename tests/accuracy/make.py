@@ -125,7 +125,7 @@ KINDS = {
         [str, lambda v: f"{v[:2]}.{v[2:4]}.{v[4:6]}-{v[6:9]}.{v[9:]}"],
         ["rijksregisternummer", "niss", "insz"],
     ),
-    "cz-rc": (lambda: until(lambda: year_first() + digits(4), rc.is_valid), [str, lambda v: grouped(v, 6, sign="/")], ["rodne_cislo", "rc"]),
+    "cz-rc": (lambda: until(lambda: year_first() + digits(4), rc.is_valid), [str, lambda v: grouped(v, 6, sign="/")], ["rodne_cislo", "rodnecislo"]),
     "de-idnr": (lambda: until(lambda: "99" + digits(9), idnr.is_valid), [str, lambda v: grouped(v, 2, 3, 3)], ["steuer_id", "Steueridentifikationsnummer"]),
     "dk-cpr": (lambda: until(lambda: day_first() + DRAW.choice("0123") + digits(3), cpr.is_valid), [str, lambda v: grouped(v, 6, sign="-")], ["cpr", "cpr_nummer"]),
     "es-dni": (

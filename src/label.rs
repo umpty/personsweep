@@ -11,6 +11,8 @@ const REACH: usize = 72;
 /// Words between a label and its value that are skipped.
 const MOST_SKIPPED: usize = 3;
 const MOST_WORDS: usize = 8;
+/// The longest key with its parameters.
+const LONGEST_KEY: usize = 128;
 
 /// Labels without spaces, capitals and accents.
 const LABELS: &[(Kinds, &[&str])] = &[
@@ -174,14 +176,7 @@ const LABELS: &[(Kinds, &[&str])] = &[
     ),
     (
         Kinds::only(Kind::CzRc),
-        &[
-            "rodnecislo",
-            "rodcislo",
-            "rc",
-            "birthnumber",
-            "rodnec",
-            "rcislo",
-        ],
+        &["rodnecislo", "rodcislo", "birthnumber", "rodnec", "rcislo"],
     ),
     (
         Kinds::only(Kind::DeIdnr),
@@ -478,6 +473,11 @@ static MEANINGS: LazyLock<HashMap<&[u8], Meaning>> = LazyLock::new(|| {
 
 /// The label in front of the value that starts at `at`.
 pub(crate) fn before(text: &[u8], at: usize) -> Label {
+    if text[..at].ends_with(b":")
+        && let label @ Label::Is(_) = before_parameters(text, at)
+    {
+        return label;
+    }
     let words = Words::before(text, at);
     let mut skipped = 0;
     let (mut met_other, mut names_somebody) = (false, false);
@@ -520,6 +520,17 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
     match (met_other, names_somebody) {
         (true, _) => Label::Other,
         (_, true) => Label::Is(Kinds::only(Kind::Email)),
+        _ => Label::None,
+    }
+}
+
+/// The label in `EMAIL;TYPE=INTERNET:`, as cards and calendars write it.
+fn before_parameters(text: &[u8], at: usize) -> Label {
+    let start = &text[..at.min(LONGEST_KEY)];
+    let is_key =
+        at <= LONGEST_KEY && start.iter().position(|byte| *byte == b':') == at.checked_sub(1);
+    match start.iter().position(|byte| *byte == b';') {
+        Some(end) if is_key => before(&start[..end], end),
         _ => Label::None,
     }
 }
@@ -701,6 +712,15 @@ mod tests {
         assert!(after(b"123456782 (BSN)", 9).says(Kind::NlBsn));
         assert_eq!(after(b"123456782 BSN", 9), Label::None);
         assert_eq!(after(b"123456782", 9), Label::None);
+    }
+
+    #[test]
+    fn a_key_can_have_parameters() {
+        assert!(
+            says("EMAIL;TYPE=INTERNET:", Kind::Email)
+                && says("item1.TEL;TYPE=HOME;x=y:", Kind::Phone)
+        );
+        assert!(!says("EMAIL;TYPE=x: a, b:", Kind::Email) && !says("NOTE;TYPE=x:", Kind::Email));
     }
 
     #[test]

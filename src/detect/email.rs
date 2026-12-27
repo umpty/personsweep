@@ -15,7 +15,7 @@ const LONGEST_DOMAIN: usize = 253;
 static DOMAINS: LazyLock<HashSet<&str>> =
     LazyLock::new(|| include_str!("domains.txt").split_whitespace().collect());
 
-/// Mailboxes of an organization and not of a person.
+/// Mailboxes of an organization or of nobody, and not of a person.
 const ROLES: &[&str] = &[
     "abuse",
     "accounts",
@@ -73,6 +73,28 @@ const ROLES: &[&str] = &[
     "webmaster",
     "www",
     "www-data",
+    // What manuals write in the place of a name.
+    "user",
+    "username",
+    "you",
+    "your-name",
+    "yourname",
+    "name",
+    "email",
+    "mail",
+    "test",
+    "example",
+    "someone",
+    "foo",
+    "bar",
+    "john.doe",
+    "jane.doe",
+    "johndoe",
+    "janedoe",
+    "john",
+    "jane",
+    "alice",
+    "bob",
 ];
 
 /// Words in front of the address of somebody who wants to be known.

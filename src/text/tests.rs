@@ -5,7 +5,7 @@ use crate::kind::Kind;
 fn read(text: impl AsRef<[u8]>) -> Vec<Finding> {
     let mut tally = Tally::default();
     let window = Window::new(text.as_ref());
-    let outcome = Reader::new(window, Kinds::all(), false, &mut tally)
+    let outcome = Reader::new(window, Kinds::all(), Context::TEXT, &mut tally)
         .read()
         .unwrap();
     assert_eq!(outcome, Outcome::Text);
@@ -155,7 +155,13 @@ fn content_that_is_not_text_is_told() {
     let mut text = b"#!/bin/sh\nexit\n".to_vec();
     text.extend((0..40_000_u32).map(|at| (at * 7 % 251) as u8));
     let mut tally = Tally::default();
-    let outcome = Reader::new(Window::new(&text[..]), Kinds::all(), false, &mut tally).read();
+    let outcome = Reader::new(
+        Window::new(&text[..]),
+        Kinds::all(),
+        Context::TEXT,
+        &mut tally,
+    )
+    .read();
     assert_eq!(outcome.unwrap(), Outcome::Mixed);
 }
 
@@ -164,7 +170,7 @@ proptest::proptest! {
     fn no_statement_is_too_strange(text in "(INSERT INTO |COPY |CREATE TABLE |VALUES |FROM stdin;|a|1|`|'|\"|\\(|\\)|,|;|\\\\|\n|\t| |--|999900055){0,40}") {
         let mut tally = Tally::default();
         let window = Window::new(text.as_bytes());
-        let _ = Reader::new(window, Kinds::all(), false, &mut tally).read();
+        let _ = Reader::new(window, Kinds::all(), Context::TEXT, &mut tally).read();
         tally.findings();
     }
 }

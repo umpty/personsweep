@@ -52,10 +52,17 @@ fn is_code(rows: &[Row]) -> bool {
     const STARTS: [&[u8]; 7] = [b"{", b"[", b"<", b"(", b"INSERT ", b"//", b"/*"];
     let is_odd = |row: &&Row| {
         let first = row[0].trim_ascii_start();
-        let ends_open = row
-            .last()
-            .is_some_and(|last| last.trim_ascii_end().ends_with(b"{"));
-        ends_open || STARTS.iter().any(|start| first.starts_with(start))
+        let last = row.last().map_or(&[][..], |last| last.trim_ascii_end());
+        // A list with a comma at the end of each line, and a time such as
+        // `10:00:00,123` in front of a message.
+        let is_list = row.len() == 2 && last.is_empty();
+        let is_time = detect::is_time(&first[first.len().saturating_sub(8)..])
+            && row[1].iter().take(3).all(u8::is_ascii_digit)
+            && row[1].len() > 3;
+        is_list
+            || is_time
+            || last.ends_with(b"{")
+            || STARTS.iter().any(|start| first.starts_with(start))
     };
     rows.iter().filter(is_odd).count() * 4 > rows.len()
 }
@@ -139,7 +146,7 @@ fn holds_anything(text: &[u8]) -> bool {
         fn hit(&mut self, _: Hit) {
             self.0 = true;
         }
-        fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8]) {}
+        fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8], _: usize) {}
     }
     let mut any = Any(false);
     detect::scan(text, Kinds::all(), Context::TEXT, &mut any);
@@ -261,6 +268,8 @@ mod tests {
             "one line, with a comma",
             "Dear all,\n\nplease read this, and that, twice.\n",
             "{\"a\": 1, \"b\": 2}\n{\"a\": 3, \"b\": 4}\n",
+            "2026-05-01 10:00:00,123 INFO start\n2026-05-01 10:00:01,456 INFO stop\n",
+            "  \"one\",\n  \"two\",\n  \"three\",\n",
             "INSERT INTO a VALUES (1, 2);\nINSERT INTO a VALUES (3, 4);\n",
         ] {
             assert_eq!(Layout::of(sample.as_bytes()), None, "{sample}");

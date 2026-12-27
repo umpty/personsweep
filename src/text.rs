@@ -1,6 +1,7 @@
 //! Reads text: lines, the statements of a dump and files with columns.
 
 mod columns;
+mod document;
 mod encoding;
 mod sql;
 
@@ -8,6 +9,7 @@ use std::io::{self, Read};
 use std::sync::Arc;
 
 use self::columns::Layout;
+pub(crate) use self::document::{Document, is_document, is_sheet};
 pub(crate) use self::encoding::{Encoding, Utf8};
 use self::sql::Dump;
 use crate::detect::{self, Context};
@@ -23,7 +25,7 @@ const SAMPLE: usize = 64 << 10;
 pub(crate) struct Reader<'tally, R> {
     window: Window<R>,
     kinds: Kinds,
-    names_authors: bool,
+    context: Context,
     tally: &'tally mut Tally,
     /// The line that comes next, counted from one.
     line: u64,
@@ -46,13 +48,13 @@ impl<'tally, R: Read> Reader<'tally, R> {
     pub(crate) fn new(
         window: Window<R>,
         kinds: Kinds,
-        names_authors: bool,
+        context: Context,
         tally: &'tally mut Tally,
     ) -> Self {
         Self {
             window,
             kinds,
-            names_authors,
+            context,
             tally,
             line: 1,
             character: 0,
@@ -91,14 +93,10 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 row: self.row,
                 character: self.character,
             };
-            let context = Context {
-                names_authors: self.names_authors,
-                ..Context::TEXT
-            };
             detect::scan(
                 text,
                 self.kinds,
-                context,
+                self.context,
                 &mut self.tally.at(&Place::Text, &slot, position),
             );
             dump.notice(text);

@@ -77,7 +77,7 @@ It does not look for names, street addresses, dates of birth, passport numbers o
 - Git repositories: every version of every file that is still in there, also what is in no commit any more. That needs no Git, and nothing of the repository is run.
 - The names of files.
 
-PDF, databases as files, 7z, RAR and everything that is encrypted are named as not read. For a SQLite database and for `pg_dump -Fc` it prints the command that makes text of it. Pictures, sound, films, fonts and programs are counted. Text that is encoded inside other text, such as the attachments of a mail, is not decoded.
+PDF, databases as files, 7z, RAR and everything that is encrypted are named as not read. For a SQLite database and for `pg_dump -Fc` it prints the command that makes text of it. Pictures, sound, films, fonts and programs are counted. Text that is encoded inside other text, such as the attachments of a mail, is not decoded, and in files with columns of a fixed width a number that touches the next word is not seen.
 
 ### Sure and possible
 
