@@ -287,7 +287,7 @@ mod tests {
             ("klant010100A013V", "klant***********"),
             ("klant311299Y1236", "klant***********"),
             ("no010100A013V.txt", "no***********.txt"),
-            ("klantKST DAA 80A01 H501A", "klant*** *** ***** *****"),
+            ("klantRSS MRA 85T10 A562S", "klant*** *** ***** *****"),
             ("klantX 1234567 L", "klant* ******* *"),
             ("klant1234567 T", "klant******* *"),
             ("klant200112121231", "klant************"),
