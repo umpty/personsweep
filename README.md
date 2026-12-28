@@ -109,12 +109,14 @@ Without a label Danish numbers are never sure, because they have no check digit 
 
 | Numbers that belong to nobody | Reported as sure | As possible |
 |---|---|---|
-| 24 million in tables: orders, barcodes, times, sessions and more | 0 | 0 |
+| 24 million in tables: orders, barcodes, times, sessions and more | 0 | 1 |
 | The same 24 million in a log | 0 | 1.8 million |
 
 In the source of Cargo, Django, Git, Nextcloud and Symfony, 460 MB, the only national numbers, bank accounts and cards that were reported as sure are in the test of a program that checks IBANs. Mail addresses in tests and phone numbers in examples are reported there too.
 
 The made up sets have what we thought of. Real files have more, so look at what is found, and do not take an empty result as proof.
+
+On one thread of a worker of GitHub, a log of 1 GB takes 13 seconds and a dump or a CSV file 11 seconds, with 6 MB of memory. Several files are read at the same time.
 
 ## Development
 

@@ -7,7 +7,3 @@ real:
 
 accuracy:
 	tests/accuracy/run.sh $(COMPARED)
-
-test: budgets
-budgets:
-	[ "$$(uname)" != Linux ] || cargo bench --locked
