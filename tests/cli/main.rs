@@ -1,11 +1,14 @@
 //! Runs the program as a user does.
 
+mod account;
 mod archives;
 mod history;
 mod hostile;
 mod leaks;
 mod names;
+mod notations;
 mod result;
+mod tables;
 mod texts;
 mod usage;
 

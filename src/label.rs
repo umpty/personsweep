@@ -554,9 +554,14 @@ impl Words {
         let mut starts = [0; REACH + 1];
         let mut count = 0;
         let (mut was_lower, mut is_inside) = (false, false);
+        let (mut is_edge, mut is_cut) = (true, false);
         for chunk in near.utf8_chunks() {
-            for character in chunk.valid().chars() {
+            // Letters of an older encoding, of which most are in the same places.
+            let older = chunk.invalid().iter().map(|byte| char::from(*byte));
+            for character in chunk.valid().chars().chain(older) {
                 let (folded, width) = fold(character);
+                is_cut |= is_edge && width > 0;
+                is_edge = false;
                 if width == 0 {
                     (was_lower, is_inside) = (false, false);
                     continue;
@@ -570,12 +575,9 @@ impl Words {
                 letters[length..length + width].copy_from_slice(&folded[..width]);
                 length += width;
             }
-            if !chunk.invalid().is_empty() {
-                (was_lower, is_inside) = (false, false);
-            }
         }
         // The first word can be the end of a longer one.
-        let first = usize::from(start > 0 && near.len() == at - start && count > 0);
+        let first = usize::from(start > 0 && near.len() == at - start && is_cut);
         let mut words = Self {
             letters,
             starts: [length; MOST_WORDS + 1],
@@ -726,5 +728,7 @@ mod tests {
     fn half_a_word_at_the_edge_is_no_label() {
         let text = format!("{}bsn {}", "x".repeat(40), "y ".repeat(35));
         assert_eq!(before(text.as_bytes(), text.len()), Label::None);
+        let text = format!("{} bsn: ", "\u{4f60}".repeat(60));
+        assert!(says(&text, Kind::NlBsn));
     }
 }

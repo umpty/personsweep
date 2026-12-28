@@ -45,6 +45,10 @@ impl<R: Read> Window<R> {
         }
     }
 
+    pub(crate) fn into_inner(self) -> R {
+        self.inner
+    }
+
     pub(crate) fn passed(&self) -> u64 {
         self.passed
     }

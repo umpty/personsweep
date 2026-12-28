@@ -120,9 +120,21 @@ const AUTHORS: &[&str] = &[
     "license",
     "licence",
     "(c)",
+];
+
+/// What messages are numbered with, written like an address.
+const MESSAGES: &[&str] = &[
     "message-id",
-    "references:",
+    "message_id",
+    "messageid",
+    "msgid",
+    "msg-id",
+    "msg_id",
+    "content-id",
+    "references",
     "in-reply-to",
+    "in_reply_to",
+    "cid",
 ];
 
 fn is_local(byte: u8) -> bool {
@@ -224,11 +236,17 @@ impl Line<'_> {
         }
         let before = String::from_utf8_lossy(&self.text[start.saturating_sub(200)..start])
             .to_ascii_lowercase();
+        let owner = before.trim_end_matches(|sign: char| " =:<\"'([".contains(sign));
+        if MESSAGES.iter().any(|word| owner.ends_with(word)) {
+            return Some(Strength::Possible);
+        }
         if AUTHORS.iter().any(|word| before.contains(word)) {
             return Some(Strength::Possible);
         }
         let labelled = matches!(label::before(self.text, start).or(self.context.label), Label::Is(kinds) if kinds.has(Kind::Email));
-        if labelled || self.context.is_cell || self.has_time() {
+        let digits = local.bytes().filter(u8::is_ascii_digit).count();
+        let is_made = local.len() >= 16 && digits * 4 >= local.len();
+        if labelled || !is_made && (self.context.is_cell || self.has_time()) {
             Some(Strength::Sure)
         } else {
             Some(Strength::Possible)

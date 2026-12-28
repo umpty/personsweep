@@ -2,7 +2,7 @@
 //! out is in the order of the names, whatever thread was first.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,7 +49,7 @@ pub(crate) enum News {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Passed {
     pub excluded: u64,
-    /// Links to a place outside of what is read.
+    /// Links to a place outside of what is read. Each is named as not read too.
     pub links: u64,
     /// Devices, pipes and sockets.
     pub devices: u64,
@@ -72,6 +72,7 @@ struct Crew<'run> {
     threads: usize,
     is_stopped: &'run AtomicBool,
     repositories: &'run Mutex<()>,
+    roots: &'run [PathBuf],
 }
 
 /// Reads everything, and stops when `tell` fails.
@@ -84,11 +85,18 @@ pub(crate) fn run<E>(
     let (results, reports) = mpsc::channel();
     let is_stopped = &AtomicBool::new(false);
     let repositories = Mutex::new(());
+    let roots: Vec<PathBuf> = plan
+        .paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
+    let roots = &roots[..];
     let crew = Crew {
         settings: plan.settings,
         threads: plan.threads,
         is_stopped,
         repositories: &repositories,
+        roots,
     };
     thread::scope(|scope| {
         for _ in 0..plan.threads.max(1) {
@@ -102,11 +110,7 @@ pub(crate) fn run<E>(
         let walker = scope.spawn(move || {
             let mut walk = Walk {
                 plan,
-                roots: plan
-                    .paths
-                    .iter()
-                    .filter_map(|path| path.canonicalize().ok())
-                    .collect(),
+                roots,
                 jobs,
                 results,
                 number: 0,
@@ -161,6 +165,7 @@ fn work(waiting: &Mutex<Receiver<Job>>, results: &Sender<(u64, Report)>, plan: C
         threads,
         is_stopped,
         repositories,
+        roots,
     } = plan;
     loop {
         let job = waiting
@@ -179,7 +184,10 @@ fn work(waiting: &Mutex<Receiver<Job>>, results: &Sender<(u64, Report)>, plan: C
                 let _alone = repositories.lock().unwrap_or_else(PoisonError::into_inner);
                 history::read(&job.path, settings, threads)
             } else {
-                read(&job.path, settings)
+                let mut report = open::read_file(&job.path, settings);
+                let is_here = |target: PathBuf| is_inside(&target, roots);
+                report.resolve(|id| history::pointed(&job.path, id).is_some_and(is_here));
+                report
             }
         });
         let report = report.unwrap_or_else(|| Report {
@@ -191,16 +199,10 @@ fn work(waiting: &Mutex<Receiver<Job>>, results: &Sender<(u64, Report)>, plan: C
     }
 }
 
-fn read(path: &Path, settings: Settings) -> Report {
-    let name = Name::new(path);
-    let opened = File::open(path).and_then(|file| {
-        let size = file.metadata()?.len();
-        Ok((file, size))
-    });
-    match opened {
-        Ok((file, size)) => open::read(&name, &file, size, settings),
-        Err(error) => unread(name, &error),
-    }
+/// Whether a place is read by its own name.
+fn is_inside(path: &Path, roots: &[PathBuf]) -> bool {
+    path.canonicalize()
+        .is_ok_and(|target| roots.iter().any(|root| target.starts_with(root)))
 }
 
 fn unread(name: Name, error: &io::Error) -> Report {
@@ -212,7 +214,7 @@ fn unread(name: Name, error: &io::Error) -> Report {
 
 struct Walk<'run> {
     plan: &'run Plan<'run>,
-    roots: Vec<PathBuf>,
+    roots: &'run [PathBuf],
     jobs: SyncSender<Job>,
     results: Sender<(u64, Report)>,
     number: u64,
@@ -239,6 +241,15 @@ impl Walk<'_> {
                 ..Report::default()
             }),
         }
+    }
+
+    /// Names something whose content is in another place that is not read.
+    fn elsewhere(&mut self, path: &Path, what: &'static str) -> Result<(), Stopped> {
+        self.passed.links += 1;
+        self.tell(Report {
+            unread: vec![(Name::new(path), Reason::Elsewhere(what))],
+            ..Report::default()
+        })
     }
 
     fn tell(&mut self, report: Report) -> Result<(), Stopped> {
@@ -284,15 +295,22 @@ impl Walk<'_> {
                     }
                 };
                 if found.is_symlink() {
-                    self.passed.links += u64::from(self.leads_out(&path));
+                    if self.leads_out(&path) {
+                        self.elsewhere(&path, "a link to somewhere else, which is not followed")?;
+                    }
+                    self.name(&path)?;
                     continue;
                 }
                 if found.is_file() {
                     // The repository of a submodule or a second working tree.
                     if path.file_name().is_some_and(|name| name == ".git") {
                         let target = history::pointer(&path);
-                        self.passed.links +=
-                            u64::from(target.is_some_and(|target| self.leads_out(&target)));
+                        if target.is_some_and(|target| self.leads_out(&target)) {
+                            self.elsewhere(
+                                &path,
+                                "the repository of this directory is somewhere else",
+                            )?;
+                        }
                     }
                     self.file(path)?;
                     continue;
@@ -302,6 +320,7 @@ impl Walk<'_> {
                     continue;
                 }
             }
+            self.name(&path)?;
             let is_repository = history::is_repository(&path);
             if is_repository {
                 if self.plan.reads_history {
@@ -334,10 +353,19 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Whether a link leads to something that is not read by its own name.
+    /// Whether a link leads to a file or directory that is not read by its own name.
     fn leads_out(&self, path: &Path) -> bool {
-        path.canonicalize()
-            .is_ok_and(|target| !self.roots.iter().any(|root| target.starts_with(root)))
+        let is_content = |found: fs::Metadata| found.is_file() || found.is_dir();
+        fs::metadata(path).is_ok_and(is_content) && !is_inside(path, self.roots)
+    }
+
+    /// Looks at the name of something that is not a file with content.
+    fn name(&mut self, path: &Path) -> Result<(), Stopped> {
+        let report = open::read_name(&Name::new(path), self.plan.settings);
+        if report.findings.is_empty() && report.examples == 0 {
+            return Ok(());
+        }
+        self.tell(report)
     }
 }
 

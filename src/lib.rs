@@ -11,6 +11,7 @@ mod finding;
 mod history;
 mod kind;
 mod label;
+mod memory;
 mod open;
 mod run;
 mod shown;

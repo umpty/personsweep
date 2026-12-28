@@ -25,9 +25,10 @@ ready() {
 }
 
 # What has to be found: the kind and the rows of each, by the name of the column
-# where the form has names, and by its number otherwise.
+# where the form has names, and by its number otherwise. A drawn table has the rest of
+# a value of several lines in its first column.
 expected='email 3 mail|4
-email 1 note|7
+email 1 note|7|1|id
 iban 2 account|5
 nl-bsn 4 bsn|3'
 
@@ -52,10 +53,14 @@ mysql_like() {
   start --env MARIADB_ROOT_PASSWORD=made-up --env MYSQL_ROOT_PASSWORD=made-up --env MYSQL_DATABASE=shop --env MARIADB_DATABASE=shop "$image"
   ready "$client" --host 127.0.0.1 --user root --password=made-up --execute 'select 1' shop
   docker exec --interactive "$container" "$client" --host 127.0.0.1 --user root --password=made-up --default-character-set=utf8mb4 shop < tests/real/shop.sql 2> /dev/null
-  for options in '' --skip-extended-insert --complete-insert --compact '--no-create-info --complete-insert' --skip-quote-names --compatible=ansi --hex-blob; do
+  for options in '' --skip-extended-insert --complete-insert --compact '--no-create-info --complete-insert' --skip-quote-names '--compact --skip-quote-names' '--compact --skip-quote-names --skip-extended-insert' --compatible=ansi --hex-blob; do
     # shellcheck disable=SC2086
     docker exec "$container" "$dump" --host 127.0.0.1 --user root --password=made-up $options shop > "$work/dump.sql" 2> /dev/null
     check "$image $dump $options" "$work/dump.sql"
+  done
+  for options in --table --batch; do
+    docker exec "$container" "$client" --host 127.0.0.1 --user root --password=made-up --default-character-set=utf8mb4 $options --execute 'select * from customers' shop > "$work/shown.txt" 2> /dev/null
+    check "$image $client $options" "$work/shown.txt"
   done
 }
 
@@ -73,10 +78,21 @@ postgres_like() {
   docker exec "$container" pg_dump --username postgres --format custom > "$work/dump.custom"
   "$program" scan "$work/dump.custom" > "$work/found" 2>&1 || true
   grep -q 'pg_restore -f - FILE' "$work/found" || { failed=1; echo "WRONG  $image, no advice for its own format"; }
+  docker exec "$container" pg_dump --username postgres --format tar > "$work/dump.tar"
+  "$program" scan "$work/dump.tar" > "$work/found" 2>&1 || true
+  grep -q 'pg_restore -f - FILE' "$work/found" || { failed=1; echo "WRONG  $image, no advice for a tar archive"; }
   docker exec --interactive "$container" pg_restore -f - < "$work/dump.custom" | "$program" scan --quiet - > "$work/piped" || true
   grep -q 'column bsn .*Dutch BSNs .*4 rows' "$work/piped" || { failed=1; echo "WRONG  $image, pg_restore"; cat "$work/piped"; }
   docker exec "$container" psql --username postgres --command '\copy customers to stdout csv header' > "$work/dump.csv"
   check "$image csv" "$work/dump.csv"
+  for options in '' --no-align; do
+    # shellcheck disable=SC2086
+    docker exec "$container" psql --username postgres $options --command 'select * from customers' > "$work/shown.txt"
+    check "$image psql $options" "$work/shown.txt"
+  done
+  docker exec "$container" psql --username postgres --expanded --command 'select * from customers' > "$work/shown.txt"
+  "$program" scan "$work/shown.txt" > "$work/found" 2>&1 || true
+  grep -q 'column 2 .*Dutch BSNs .*4 rows' "$work/found" || { failed=1; echo "WRONG  $image psql --expanded"; cat "$work/found"; }
 }
 
 sqlite() {

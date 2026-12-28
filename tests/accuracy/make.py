@@ -194,6 +194,8 @@ def without_values(root):
         number = "35" + digits(12)
         return number + luhn.calc_check_digit(number)
 
+    organizations = [value for value in map(str, range(850_000_000, 861_000_100)) if bsn.is_valid(value)]
+
     sets = {
         "orders of 9 digits, counting up": lambda at: str(start + at),
         "customers of 8 digits, counting up": lambda at: str(10_000_000 + at),
@@ -218,6 +220,13 @@ def without_values(root):
         "part numbers as 4711-0815-A2": lambda _: f"{digits(4)}-{digits(4)}-{letters(1)}{digits(1)}",
         "amounts": lambda _: f"{digits(7)}.{digits(2)}",
         "places on earth": lambda _: f"{DRAW.randint(-89, 89)}.{digits(7)} {DRAW.randint(-179, 179)}.{digits(7)}",
+        "places on earth with a plus": lambda _: f"+{DRAW.randint(0, 179)}.{digits(DRAW.randint(6, 8))}",
+        "differences of 10 digits with a plus": lambda _: f"+{DRAW.randint(1, 9)}{digits(9)}",
+        "differences of 11 digits with a plus": lambda _: f"+{DRAW.randint(1, 9)}{digits(10)}",
+        "RSIN of organizations": lambda at: organizations[at],
+        "orders by date, as 260501-123-45": lambda at: f"26{at // 40_000 % 12 + 1:02}{at // 2000 % 28 + 1:02}-{digits(3)}-{digits(2)}",
+        "messages, as msgid=<...@mail.shop.nl>": lambda at: f"msgid=<{DRAW.getrandbits(32):08x}.{at}@mail.made-up-shop.nl>",
+        "messages, as <...@mail.shop.nl>": lambda at: f"<2026050110{at % 60:02}{at % 59:02}.{digits(6)}.{letters(4)}@mail.made-up-shop.nl>",
         "addresses of machines": lambda _: ".".join(str(DRAW.randint(1, 254)) for _ in range(4)) + f":{DRAW.randint(1024, 65535)}",
     }
     truth = {}
@@ -227,7 +236,7 @@ def without_values(root):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("w", encoding="utf-8") as file:
                 if form == "csv":
-                    file.write("nr,reference,amount\n")
+                    file.write("nr,field_7,amount\n")
                 for row in range(count):
                     value = make(row)
                     if form == "csv":

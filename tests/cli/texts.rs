@@ -49,12 +49,12 @@ fn the_name_of_a_file_is_looked_at() {
     run.shows_nothing();
     let found = found(&run);
     assert_eq!(
-        found[0],
-        "./***.*******@****-**-****.**/x | text | nl-bsn 1"
-    );
-    assert_eq!(
-        found[1],
-        "./dossier/bsn-*********.txt | name of the file | nl-bsn 1"
+        found,
+        [
+            "./***.*******@****-**-****.** | name | email 1",
+            "./***.*******@****-**-****.**/x | text | nl-bsn 1",
+            "./dossier/bsn-*********.txt | name | nl-bsn 1"
+        ]
     );
     assert_eq!(run.of("finding")[0]["path_masked"], true);
 }
@@ -80,13 +80,30 @@ fn a_binary_file_is_read_for_loose_text_and_named() {
 
 #[test]
 fn translations_of_programs_are_read() {
-    let mut content = vec![0xde, 0x12, 0x04, 0x95];
-    content.extend((0..4000_u32).flat_map(|at| (at % 9).to_le_bytes()));
-    content.extend_from_slice(b"Asked by\0bsn 999900055\0");
-    let place = Place::new();
-    place.write("django.mo", content);
-    let run = place.run(&["scan", "--json", "django.mo"]);
-    assert_eq!((found(&run).len(), run.of("not_read").len()), (1, 0));
+    // As msgfmt writes it: places and lengths of all strings, and then the strings.
+    for count in [3, 40, 90, 2000_u32] {
+        let strings = 28 + count * 16;
+        let mut content = Vec::new();
+        for number in [0x9504_12de, 0, count, 28, 28 + count * 8, 0, strings] {
+            content.extend(number.to_le_bytes());
+        }
+        for at in 0..count * 2 {
+            content.extend(8_u32.to_le_bytes());
+            content.extend((strings + at * 9).to_le_bytes());
+        }
+        for _ in 0..count * 2 {
+            content.extend_from_slice(b"Asked by\0");
+        }
+        content.extend_from_slice(b"bsn 999900055\0");
+        let place = Place::new();
+        place.write("django.mo", content);
+        let run = place.run(&["scan", "--json", "django.mo"]);
+        assert_eq!(
+            (found(&run).len(), run.of("not_read").len()),
+            (1, 0),
+            "{count}"
+        );
+    }
 }
 
 #[test]

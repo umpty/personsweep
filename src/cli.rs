@@ -17,7 +17,7 @@ use self::help::{HELP, KINDS_HELP, SCAN_HELP};
 use self::output::Output;
 use crate::fault;
 use crate::kind::Kind;
-use crate::shown::masked;
+use crate::shown::{masked, shown};
 
 const FOUND: u8 = 1;
 const WRONG_USAGE: u8 = 2;
@@ -84,7 +84,7 @@ struct Scan {
     /// Write the result to this file, which only you can read
     #[arg(long, short, value_name = "FILE")]
     output: Option<PathBuf>,
-    /// How much one file may unpack to, such as 20G. By default 1000 times its size, and at least 1G
+    /// How much one file may unpack to, such as 20G. By default 1100 times its size, and at least 256M
     #[arg(long, value_name = "SIZE", value_parser = size)]
     max_unpacked: Option<u64>,
     /// How many files are read at the same time
@@ -159,7 +159,12 @@ pub fn main() -> ExitCode {
 
 /// Writes a message to stderr. There is nowhere to report a failure to do so.
 fn complain(message: &str) {
-    let _ = writeln!(io::stderr(), "personsweep: {message}");
+    let _ = writeln!(io::stderr(), "{}", complaint(message));
+}
+
+/// A message can quote an argument, a path or an error of the system.
+fn complaint(message: &str) -> String {
+    format!("personsweep: {}", shown(message.as_bytes()))
 }
 
 /// A message of a panic can quote the data that caused it, so only the place is
@@ -250,6 +255,14 @@ fn count(number: u64, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_shows_no_value() {
+        assert_eq!(
+            complaint("cannot write klant-999900055/\u{1b}[31m"),
+            "personsweep: cannot write klant-*********/\\u{1b}[31m"
+        );
+    }
 
     const STARTED: &str = "PERSONSWEEP_TEST_PANICS";
 

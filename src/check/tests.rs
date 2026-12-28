@@ -51,6 +51,34 @@ fn accepts_what_is_published() {
     }
 }
 
+/// The letters in front of the numbers of children, of Spaniards abroad and of
+/// foreigners, of which only the last ones count in the check.
+#[test]
+fn knows_the_letters_and_signs_that_are_rare() {
+    for value in [
+        "K9900001L",
+        "L9900001L",
+        "M9900001L",
+        "X9900001L",
+        "Y9900001X",
+        "Z9900001R",
+    ] {
+        assert!(passes(Kind::EsDni, value.as_bytes()), "{value}");
+    }
+    for sign in "-+ABCDEFYXWVU".chars() {
+        assert!(
+            passes(Kind::FiHetu, format!("010100{sign}901H").as_bytes()),
+            "{sign}"
+        );
+    }
+    for value in ["N9900001L", "010100G901H", "010100/901H"] {
+        assert!(
+            !passes(Kind::EsDni, value.as_bytes()) && !passes(Kind::FiHetu, value.as_bytes()),
+            "{value}"
+        );
+    }
+}
+
 /// Every check digit catches a mistake in one digit, so no change of one digit
 /// passes. The check of the Danish number does not exist any more, and the short
 /// Czech ones have none.

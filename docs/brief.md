@@ -67,7 +67,8 @@ One command installs and updates it, with the umpty installer or Homebrew. The f
 | Start, 99th percentile of 200 runs of `--version` | under 50 ms | `benches/budgets.rs` |
 | A log, a CSV file and a dump of 1 GB, each on one thread of a worker of GitHub | under 15 s | `benches/budgets.rs` |
 | Resident memory of that | under 100 MB | `benches/budgets.rs` |
-| Sure among 48 million numbers of nobody, of 24 sorts | 0 | `tests/accuracy/run.sh` |
+| Resident memory on Linux of twelve files at once that need 150 MB each | under 800 MB | `tests/cli/hostile.rs` |
+| Sure among 62 million numbers of nobody, of 31 sorts | 0 | `tests/accuracy/run.sh` |
 | Values with a label that are found | at least 99 percent | `tests/accuracy/run.sh` |
 
 ## Entry points
@@ -75,10 +76,10 @@ One command installs and updates it, with the umpty installer or Homebrew. The f
 | Input | Defended against |
 |---|---|
 | Arguments | Parsed into types before anything is read. What the parser quotes is masked |
-| Names of files, tables, columns and commits | Values in them are masked, and control and invisible characters are escaped. The heading of a file with columns is only shown when it is known not to be a row |
+| Names of files, tables, columns and commits | Masked more widely than what is searched: every word with an at sign, every row of eight digits that is no date, and every account inside a longer word. Control and invisible characters are escaped. The heading of a file with columns is only shown when it is known not to be a row |
 | Text | Read as a stream. Lines and values are cut at 1 MiB, between two fields. The time grows with the length only, which `tests/cli/hostile.rs` checks |
-| Compressed files and archives | At most 32 inside each other. One file unpacks to at most 1000 times its size, or 1 GB when that is more. Lists, names and dictionaries have limits. Sums are checked. Nothing is written to the disk |
-| Repositories | Read as files, without Git, so no setting, hook or remote of theirs is used. Objects of more than 1 GB are not read. A fault of the library on a damaged one is caught and told as damage |
+| Compressed files and archives | At most 32 inside each other. One file unpacks to at most 1100 times its size, or 256 MB when that is more. Archives inside archives, lists, texts of spreadsheets and dictionaries take at most 256 MB for one file, and all threads together wait for each other at 256 MB. One of them can go on above that, so that they never wait forever. Sums are checked. Nothing is written to the disk |
+| Repositories | Read as files, without Git, so no setting, hook or remote of theirs is used. Objects of more than 128 MB are named and not read. A fault of the library on a damaged one is caught and told as damage |
 | The file with accepted findings | At most 16 MiB. It is only read when it is named, so nothing in the scanned directory can hide a finding. An error in it does not quote it |
 | Values | Never in the output, a message, a panic or a file. The check of `tests/cli/leaks.rs` looks for any five characters in a row |
 | The result | Says where the personal data is. A file made with `--output` can be read by its owner only |
@@ -87,6 +88,9 @@ Out of scope: a file that another program cuts off while a pack of a repository 
 
 ## Choices
 
+- **One account of every byte.** `src/text/characters.rs` judges each kilobyte: it is text, or it is counted, and then the file is named as not wholly read. No rule looks at a share of a file.
+- **A format is known by its structure.** Files that are only counted, such as pictures, have to have the right structure behind their mark. Everything that can be text is read as text.
+- **Links to somewhere else give exit code 3.** What they lead to was not read, and `--exclude` leaves them out.
 - **Sure and possible.** One in eleven numbers of nine digits passes for a Dutch BSN. So a bare number is only possible, and possible ones are counted and not listed. A label, a column in which nearly all pass, or a form that nothing else has makes it sure. Only sure ones change the exit code.
 - **The Danish number needs a label.** Its check digit does not hold since 2007, and a date with four digits is also the number of an order.
 - **A mail address is sure only where people are named**: in a table, in a line with a time, behind a label. Every project has the addresses of its authors in it, and a tool that fails on all of them is switched off.

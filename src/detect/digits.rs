@@ -22,14 +22,30 @@ struct Form {
 
 impl Form {
     /// Whether people write these signs between the parts: the same everywhere, or
-    /// another one behind the date of birth and in front of the last letter.
+    /// another one next to the date of birth and in front of the last letter.
     fn fits(&self, signs: &[u8]) -> bool {
         let same = match self.parts {
-            [2, 2, 2, 3, 2] | [2, 3, 3, 1] => 2,
-            [6, 3, 2] => 1,
-            _ => signs.len(),
+            [2, 2, 2, 3 | 4, ..] | [2, 3, 3, 1] | [4, 2, 2, 4] => &signs[..2],
+            [4, 2, 2, 2] => &signs[1..],
+            [6, 3, 2] => &signs[..1],
+            _ => signs,
         };
-        signs[..same].iter().all(|sign| *sign == signs[0])
+        let is_wide = |sign: &u8| *sign & WIDE != 0;
+        same.iter().all(|sign| *sign == same[0])
+            && (self.parts.len() == 2 || !signs.iter().any(is_wide))
+    }
+
+    /// The kinds for which these signs leave no doubt. A date with two numbers
+    /// behind it can be an order as well.
+    fn certain(&self, signs: &[u8]) -> Kinds {
+        let is_usual = match self.parts {
+            [6, 3, 2] => signs == b"-.",
+            [2, 2, 2, 3, 2] => signs == b"..-.",
+            [2, 3, 4] => signs == b"..",
+            [1, 7, 1] | [1, 8] => signs[0] == b'-',
+            _ => true,
+        };
+        if is_usual { self.certain } else { NONE }
     }
 }
 
@@ -50,6 +66,10 @@ const NONE: Kinds = Kinds::NONE;
 /// The longest forms come first, so that a part of a number is never taken for
 /// a whole one.
 const FORMS: &[Form] = &[
+    form(&[3, 3, 5, 5], one(Kind::ItCf), one(Kind::ItCf)),
+    form(&[6, 5, 5], one(Kind::ItCf), one(Kind::ItCf)),
+    form(&[6, 10], one(Kind::ItCf), one(Kind::ItCf)),
+    form(&[11, 5], one(Kind::ItCf), one(Kind::ItCf)),
     form(&[4, 4, 4, 4, 3], one(Kind::Card), one(Kind::Card)),
     form(&[4, 4, 4, 4], one(Kind::Card), one(Kind::Card)),
     form(&[4, 6, 5], one(Kind::Card), one(Kind::Card)),
@@ -62,7 +82,15 @@ const FORMS: &[Form] = &[
     form(&[6, 5], one(Kind::BeNrn), NONE),
     form(&[2, 3, 3, 3], one(Kind::DeIdnr), NONE),
     form(&[2, 3, 3, 1], one(Kind::EsDni), one(Kind::EsDni)),
-    form(&[3, 3, 5, 5], one(Kind::ItCf), one(Kind::ItCf)),
+    form(&[2, 3, 4], one(Kind::EsDni), one(Kind::EsDni)),
+    form(&[4, 2, 2, 4], one(Kind::SePnr), NONE),
+    form(
+        &[2, 2, 2, 4],
+        one(Kind::CzRc).with(Kind::DkCpr).with(Kind::SePnr),
+        NONE,
+    ),
+    form(&[2, 2, 2, 5], one(Kind::BeNrn), NONE),
+    form(&[2, 2, 2, 3], one(Kind::NlBsn), NONE),
     form(&[8, 1, 3], one(Kind::PtCc), one(Kind::PtCc)),
     form(&[3, 3, 3], one(Kind::NlBsn).with(Kind::PtNif), NONE),
     form(&[4, 2, 3], one(Kind::NlBsn), NONE),
@@ -74,8 +102,9 @@ const FORMS: &[Form] = &[
         NONE,
     ),
     form(&[6, 3], one(Kind::CzRc), NONE),
-    form(&[8, 4], one(Kind::SePnr), NONE),
+    form(&[8, 4], one(Kind::SePnr).with(Kind::PtCc), NONE),
     form(&[1, 7, 1], one(Kind::EsDni), one(Kind::EsDni)),
+    form(&[1, 8], one(Kind::EsDni), one(Kind::EsDni)),
     form(&[8, 1], one(Kind::EsDni), NONE),
     form(&[7, 1], one(Kind::IePps), NONE),
     form(&[7, 2], one(Kind::IePps), NONE),
@@ -199,7 +228,7 @@ impl Parts {
             if length == 0 {
                 break;
             }
-            parts.signs[parts.count - 1] = kind_of_sign(text[at], gap);
+            parts.signs[parts.count - 1] = kind_of_sign(&text[at..at + gap]);
             parts.places[parts.count] = (at + gap, at + gap + length);
             parts.count += 1;
             at += gap + length;
@@ -222,11 +251,15 @@ impl Parts {
     }
 }
 
+/// Marks a sign with a space on both sides.
+const WIDE: u8 = 0x80;
+
 /// The same byte for all the separators that look alike.
-fn kind_of_sign(byte: u8, width: usize) -> u8 {
-    match (byte, width) {
-        (sign, 1) => sign,
-        (0xe2, _) => b'-',
+fn kind_of_sign(separator: &[u8]) -> u8 {
+    match separator {
+        [sign] => *sign,
+        [b' ', sign, b' '] => sign | WIDE,
+        [0xe2, ..] => b'-',
         _ => b' ',
     }
 }
@@ -251,8 +284,62 @@ impl Line<'_> {
         if word.len() > LONGEST_NUMBER {
             return None;
         }
+        if let Some(found) = self.behind_letters(start, end, sink) {
+            return Some(found);
+        }
         self.unbroken_number(start, end, sink)
             .or_else(|| self.written_number(start, end, sink))
+    }
+
+    /// A number whose first parts are letters only, as in `X-1234567-L`. The search
+    /// starts at the first digit, so these are looked for backwards.
+    fn behind_letters(&mut self, start: usize, end: usize, sink: &mut impl Sink) -> Option<usize> {
+        let word = &self.text[start..end];
+        let digits = word.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let (first, length) = self.letters_before(start)?;
+        let letters = &self.text[first..first + length];
+        match (length, digits) {
+            (1, 7)
+                if word.len() <= 8
+                    && matches!(letters[0].to_ascii_uppercase(), b'K'..=b'M' | b'X'..=b'Z') =>
+            {
+                self.written_number(first, first + 1, sink)
+            }
+            (2, 2) if letters.iter().all(u8::is_ascii_uppercase) => {
+                self.iban(first, first + 2, sink)
+            }
+            (3, 2) if word.len() == 5 => match self.letters_before(first)? {
+                (first, 3) => self.written_number(first, first + 3, sink),
+                _ => None,
+            },
+            (6, 2) if matches!(word.len(), 5 | 10) => self.written_number(first, first + 6, sink),
+            _ => None,
+        }
+    }
+
+    /// Where the word right before this place starts and how long it is, when it has
+    /// only letters.
+    fn letters_before(&self, at: usize) -> Option<(usize, usize)> {
+        let before = &self.text[..at];
+        let before = before.strip_suffix(b"\xc2\xa0").or_else(|| {
+            Some(
+                before
+                    .split_last()
+                    .filter(|(sign, _)| matches!(sign, b' ' | b'-' | b'.' | b'/'))?
+                    .1,
+            )
+        })?;
+        let length = before
+            .iter()
+            .rev()
+            .take(7)
+            .take_while(|byte| byte.is_ascii_alphabetic())
+            .count();
+        let start = before.len() - length;
+        let is_whole = !before[..start]
+            .last()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte >= 0x80);
+        (is_whole && length > 0).then_some((start, length))
     }
 
     /// An IBAN, in one word or in groups. A currency can stick to its end, as in
@@ -260,8 +347,7 @@ impl Line<'_> {
     fn iban(&mut self, start: usize, end: usize, sink: &mut impl Sink) -> Option<usize> {
         let word = &self.text[start..end];
         if !self.kinds.has(Kind::Iban)
-            || word.len() < 4
-            || !word[2..4].iter().all(u8::is_ascii_digit)
+            || word.len() != 2 && (word.len() < 4 || !word[2..4].iter().all(u8::is_ascii_digit))
         {
             return None;
         }
@@ -286,9 +372,12 @@ impl Line<'_> {
         let is_hexadecimal = written.iter().all(u8::is_ascii_hexdigit)
             && written[0].is_ascii_lowercase()
             && !self.label(start, end).says(Kind::Iban);
+        // `NO 12` is the number of something more often than the start of an account.
+        let is_loose =
+            word.len() == 2 && country == *b"NO" && !self.label(start, end).says(Kind::Iban);
         let strength = if is_example(Kind::Iban, &value) {
             Strength::Example
-        } else if is_hexadecimal {
+        } else if is_hexadecimal || is_loose {
             // The number of a session, by chance.
             Strength::Possible
         } else {
@@ -343,6 +432,13 @@ impl Line<'_> {
         let value = &*value;
         let passed: Kinds = kinds.iter().filter(|kind| passes(*kind, value)).collect();
         let counted = checked(kinds, value);
+        // Organizations have numbers with the same check, and theirs start so.
+        let is_organization = value.len() == 9 && value[0] == b'8';
+        let passed_here = if is_organization {
+            passed.without(one(Kind::NlBsn))
+        } else {
+            passed
+        };
         if passed.is_empty() {
             sink.counted(counted, NONE, value, start);
             return None;
@@ -366,14 +462,14 @@ impl Line<'_> {
             return None;
         }
         if !is_named && !found.is_example() {
-            sink.counted(counted, passed.and(counted), value, start);
+            sink.counted(counted, passed_here.and(counted), value, start);
         }
         found.tell(label, sink).then_some(end)
     }
 
     fn written_number(&mut self, start: usize, end: usize, sink: &mut impl Sink) -> Option<usize> {
         // Nothing in the table starts with another length.
-        if !matches!(end - start, 1..=4 | 6..=8 | 13) || !self.may_have_parts(start, end) {
+        if !matches!(end - start, 1..=4 | 6..=8 | 11 | 13) || !self.may_have_parts(start, end) {
             return None;
         }
         let parts = Parts::read(self.text, start, end);
@@ -381,8 +477,15 @@ impl Line<'_> {
             return Some(end);
         }
         let lengths: Vec<usize> = parts.lengths().collect();
+        if lengths.len() < 2 {
+            return None;
+        }
         for form in FORMS {
             let count = form.parts.len();
+            // Nearly all forms end here, before anything is compared in full.
+            if form.parts[0] != lengths[0] || count > lengths.len() || form.parts[1] != lengths[1] {
+                continue;
+            }
             let kinds = form.kinds.and(self.kinds);
             if kinds.is_empty()
                 || !lengths.starts_with(form.parts)
@@ -406,7 +509,7 @@ impl Line<'_> {
                 end,
                 value: &value,
                 passed,
-                certain: form.certain.and(passed),
+                certain: form.certain(&parts.signs[..count - 1]).and(passed),
             };
             let label = self.label(start, end);
             // `1234567 a` is the start of a sentence more often than a number.
@@ -432,7 +535,7 @@ impl Line<'_> {
         };
         let next = rest[gap..]
             .iter()
-            .take(8)
+            .take(15)
             .take_while(|byte| is_word(**byte))
             .count();
         gap > 0 && FOLLOWS[end - start] >> next & 1 == 1
@@ -539,6 +642,7 @@ fn is_digits(text: &[u8], (start, end): (usize, usize)) -> bool {
 /// with one. A value in the wrong notation gets a sign that no check accepts.
 fn with_sign(value: &[u8], form: &Form, sign: u8) -> Vec<u8> {
     let mut value = value.to_vec();
+    let sign = sign & !WIDE;
     if form.parts == [8, 4] && !matches!(sign, b'-' | b'+' | b' ')
         || form.parts == [6, 3] && sign != b'/'
     {
@@ -601,5 +705,79 @@ impl Found<'_> {
             });
         }
         kind.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::{Context, scan};
+
+    const NUMBERS: &[(Kind, &str)] = &[
+        (Kind::Card, "4000000000000000006"),
+        (Kind::Card, "4000000000000101"),
+        (Kind::Card, "378282246310005"),
+        (Kind::Card, "30569309025904"),
+        (Kind::FrNir, "253072B07300470"),
+        (Kind::FrNir, "2550814168025"),
+        (Kind::BeNrn, "01020303309"),
+        (Kind::DeIdnr, "99012345688"),
+        (Kind::EsDni, "99000001C"),
+        (Kind::EsDni, "X9900001L"),
+        (Kind::ItCf, "ZRKQBB01A01Z999I"),
+        (Kind::PtCc, "990000011AB6"),
+        (Kind::NlBsn, "999900055"),
+        (Kind::PtNif, "123456789"),
+        (Kind::AtSvnr, "9990010101"),
+        (Kind::CzRc, "8803200021"),
+        (Kind::CzRc, "991231123"),
+        (Kind::DkCpr, "0101000123"),
+        (Kind::SePnr, "8803200016"),
+        (Kind::SePnr, "198803200016"),
+        (Kind::IePps, "6433435F"),
+        (Kind::IePps, "6433435FT"),
+    ];
+
+    struct First(Option<Hit>);
+
+    impl Sink for First {
+        fn hit(&mut self, hit: Hit) {
+            self.0.get_or_insert(hit);
+        }
+        fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8], _: usize) {}
+    }
+
+    /// A form that the search never comes to would find nothing and fail nothing.
+    #[test]
+    fn every_form_is_found_as_a_whole() {
+        for form in FORMS {
+            let length: usize = form.parts.iter().sum();
+            for kind in form.kinds.iter() {
+                let mut numbers = NUMBERS
+                    .iter()
+                    .filter(|(of, number)| *of == kind && number.len() == length);
+                let is_found = numbers.any(|(_, number)| {
+                    let mut at = 0;
+                    let part = |length: &usize| {
+                        at += length;
+                        &number[at - length..at]
+                    };
+                    let parts: Vec<&str> = form.parts.iter().map(part).collect();
+                    [" ", "-", ".", "/"].iter().any(|sign| {
+                        let value = parts.join(sign);
+                        let context = Context {
+                            label: Label::Is(one(kind)),
+                            ..Context::TEXT
+                        };
+                        let mut first = First(None);
+                        scan(value.as_bytes(), Kinds::all(), context, &mut first);
+                        first.0.is_some_and(|hit| {
+                            hit.kind == kind && hit.start == 0 && hit.end == value.len()
+                        })
+                    })
+                });
+                assert!(is_found, "{kind} {:?}", form.parts);
+            }
+        }
     }
 }

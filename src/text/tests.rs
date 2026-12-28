@@ -1,14 +1,15 @@
 use super::*;
 use crate::finding::{Certainty, Finding};
 use crate::kind::Kind;
+use crate::memory::Share;
 
 fn read(text: impl AsRef<[u8]>) -> Vec<Finding> {
     let mut tally = Tally::default();
     let window = Window::new(text.as_ref());
-    let outcome = Reader::new(window, Kinds::all(), Context::TEXT, &mut tally)
+    let outcome = Reader::new(window, 0, Kinds::all(), Context::TEXT, &mut tally)
         .read()
         .unwrap();
-    assert_eq!(outcome, Outcome::Text);
+    assert_eq!(outcome, 0);
     tally.findings()
 }
 
@@ -157,20 +158,76 @@ fn content_that_is_not_text_is_told() {
     let mut tally = Tally::default();
     let outcome = Reader::new(
         Window::new(&text[..]),
+        0,
         Kinds::all(),
         Context::TEXT,
         &mut tally,
     )
     .read();
-    assert_eq!(outcome.unwrap(), Outcome::Mixed);
+    assert!(outcome.unwrap() > 30_000);
+}
+
+/// As a spreadsheet writes empty cells next to each other.
+#[test]
+fn cells_that_are_written_once_keep_the_columns_right() {
+    let empty = "<table:table-cell table:number-columns-repeated=\"3\"/>";
+    let row = |value: &str| {
+        format!(
+            "<table:table-row>{empty}<table:table-cell office:value-type=\"string\"><text:p>{value}</text:p></table:table-cell></table:table-row>"
+        )
+    };
+    let text = format!(
+        "<table:table>{}{}</table:table>",
+        row("BSN"),
+        row("999900055")
+    );
+    let mut tally = Tally::default();
+    let scope = Scope {
+        kinds: Kinds::all(),
+        context: Context::TEXT,
+        tally: &mut tally,
+    };
+    read_document(text.as_bytes(), scope).unwrap();
+    let findings = tally.findings();
+    assert_eq!(findings[0].certainty, Certainty::Sure);
+    assert!(
+        matches!(&findings[0].place, Place::Column { number: 4, .. }),
+        "{findings:?}"
+    );
 }
 
 proptest::proptest! {
     #[test]
+    fn no_table_is_too_strange(text in "(bsn|naam|999900055|ada@made-up-mail.eu|;|,|\\t|\"|\"\"|\\n|\\r\\n|\\n\\n|\\||-|\\+|=| |a|\u{e9}){0,60}") {
+        let mut tally = Tally::default();
+        let _ = Reader::new(text.as_bytes(), 0, Kinds::all(), Context::TEXT, &mut tally).read();
+        tally.findings();
+    }
+
+    #[test]
+    fn no_document_is_too_strange(text in "(<|>|</|/>|<w:tbl>|<w:tr>|<w:tc>|</w:tc>|</w:tr>|</w:tbl>|<w:t>|<w:p>|</w:p>|<row r=\"9\">|</row>|<c r=\"B2\" t=\"s\">|<c>|</c>|<v>|</v>|<!--|-->|<!\\[CDATA\\[|\\]\\]>|&#x|&amp;|;|1E9|0|BSN|999900055|\"|'|table:number-columns-repeated=\"99999999999\"|=){0,60}") {
+        for is_sheet in [false, true] {
+            let mut tally = Tally::default();
+            let scope = Scope {
+                kinds: Kinds::all(),
+                context: Context::TEXT,
+                tally: &mut tally,
+            };
+            let mut strings = Strings::read(text.as_bytes(), &Share::default()).unwrap();
+            let result = if is_sheet {
+                read_sheet(text.as_bytes(), &mut strings, scope)
+            } else {
+                read_document(text.as_bytes(), scope)
+            };
+            proptest::prop_assert_eq!(result.unwrap(), 0);
+        }
+    }
+
+    #[test]
     fn no_statement_is_too_strange(text in "(INSERT INTO |COPY |CREATE TABLE |VALUES |FROM stdin;|a|1|`|'|\"|\\(|\\)|,|;|\\\\|\n|\t| |--|999900055){0,40}") {
         let mut tally = Tally::default();
         let window = Window::new(text.as_bytes());
-        let _ = Reader::new(window, Kinds::all(), Context::TEXT, &mut tally).read();
+        let _ = Reader::new(window, 0, Kinds::all(), Context::TEXT, &mut tally).read();
         tally.findings();
     }
 }

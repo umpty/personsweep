@@ -186,11 +186,6 @@ impl Text {
         let passed = total.passed;
         for (number, one, many) in [
             (
-                passed.links,
-                "link to somewhere else",
-                "links to somewhere else",
-            ),
-            (
                 passed.devices,
                 "device, pipe or socket",
                 "devices, pipes and sockets",

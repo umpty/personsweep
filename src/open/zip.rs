@@ -2,10 +2,24 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
+use crate::memory::{Lease, Share};
+
 const END: usize = 22;
 const LONGEST_COMMENT: usize = 0xffff;
 /// The longest list of files that is held in memory.
-const LONGEST_LIST: u64 = 512 << 20;
+const LONGEST_LIST: u64 = 64 << 20;
+/// What can follow a file: its sum and sizes, when they were not known before it.
+const LONGEST_DESCRIPTOR: u64 = 24;
+
+/// What an archive says it has.
+pub(super) struct List {
+    pub(super) entries: Vec<Entry>,
+    /// Remarks about the archive and its files.
+    pub(super) comments: Vec<Vec<u8>>,
+    /// Where the list starts.
+    start: u64,
+    _lease: Lease,
+}
 
 pub(super) struct Entry {
     pub(super) name: Vec<u8>,
@@ -50,6 +64,7 @@ struct End {
     start: u64,
     /// What stands in front of the archive, as in one that unpacks itself.
     shift: u64,
+    comment: Vec<u8>,
 }
 
 /// Finds the record at the very end of the file. A comment can follow it, and
@@ -76,6 +91,7 @@ fn end<R: Read + Seek>(archive: &mut R, length: u64) -> io::Result<End> {
         size: u64::from(u32_at(record, 12)),
         start: u64::from(u32_at(record, 16)),
         shift: 0,
+        comment: record[END..].to_vec(),
     };
     let mut behind = position;
     if let Some((start, large)) = large_end(archive, position)? {
@@ -119,14 +135,18 @@ fn large_end<R: Read + Seek>(archive: &mut R, position: u64) -> io::Result<Optio
 }
 
 /// The files in the archive, all that the list names.
-pub(super) fn entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>> {
+pub(super) fn list<R: Read + Seek>(archive: &mut R, share: &Share) -> io::Result<List> {
     let length = archive.seek(SeekFrom::End(0))?;
     let end = end(archive, length)?;
     if end.size > LONGEST_LIST {
-        return Err(damaged("a list of files that is too long"));
+        return Err(io::ErrorKind::OutOfMemory.into());
     }
-    let list = bytes_at(archive, end.start + end.shift, end.size)?;
+    // An entry takes more than what the list has of it.
+    let lease = share.take(end.size * 4)?;
+    let start = end.start + end.shift;
+    let list = bytes_at(archive, start, end.size)?;
     let mut entries = Vec::new();
+    let mut comments = vec![end.comment];
     let mut rest = &list[..];
     while rest.starts_with(b"PK\x01\x02") && rest.len() >= 46 {
         let (name, extra, comment) = (u16_at(rest, 28), u16_at(rest, 30), u16_at(rest, 32));
@@ -150,13 +170,62 @@ pub(super) fn entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>>
             .checked_add(end.shift)
             .ok_or_else(|| damaged("a file in the wrong place"))?;
         entries.push(entry);
+        comments.push(rest[46 + name + extra..all].to_vec());
         rest = &rest[all..];
     }
     // The count can have lost its high part in an old program.
     if entries.len() as u64 & 0xffff != end.count & 0xffff {
         return Err(damaged("a list with other files than it says"));
     }
-    Ok(entries)
+    comments.retain(|comment| !comment.is_empty());
+    Ok(List {
+        entries,
+        comments,
+        start,
+        _lease: lease,
+    })
+}
+
+impl List {
+    /// Whether there is something in the archive that the list does not name, such
+    /// as another archive in front of it.
+    pub(super) fn has_more<R: Read + Seek>(&self, archive: &mut R) -> io::Result<bool> {
+        let mut order: Vec<&Entry> = self.entries.iter().collect();
+        order.sort_unstable_by_key(|entry| entry.offset);
+        let mut end = 0;
+        for entry in order {
+            if is_content(archive, end, entry.offset)? {
+                return Ok(true);
+            }
+            // Damage is told with the file itself.
+            let content = entry.content(archive).unwrap_or(entry.offset);
+            end = end.max(content.saturating_add(entry.packed));
+        }
+        // The signature of an app of Android has its own place in front of the list.
+        let is_signed =
+            self.start >= 16 && bytes_at(archive, self.start - 16, 16)? == b"APK Sig Block 42";
+        Ok(!is_signed && is_content(archive, end, self.start)?)
+    }
+}
+
+/// Whether there is more than empty space or a descriptor between two places.
+fn is_content<R: Read + Seek>(archive: &mut R, from: u64, to: u64) -> io::Result<bool> {
+    let length = to.saturating_sub(from);
+    if length <= LONGEST_DESCRIPTOR {
+        return Ok(false);
+    }
+    archive.seek(SeekFrom::Start(from))?;
+    let mut rest = archive.take(length);
+    let mut block = [0; 4096];
+    loop {
+        let count = rest.read(&mut block)?;
+        if count == 0 {
+            return Ok(false);
+        }
+        if block[..count].iter().any(|byte| *byte != 0) {
+            return Ok(true);
+        }
+    }
 }
 
 impl Entry {
@@ -187,17 +256,22 @@ impl Entry {
         }
     }
 
+    /// Where the bytes of the file start, behind its own header.
+    fn content<R: Read + Seek>(&self, archive: &mut R) -> io::Result<u64> {
+        let header = bytes_at(archive, self.offset, 30)?;
+        if !header.starts_with(b"PK\x03\x04") {
+            return Err(damaged("no file where the list says"));
+        }
+        Ok(self.offset + 30 + u64::from(u16_at(&header, 26)) + u64::from(u16_at(&header, 28)))
+    }
+
     /// The bytes of the file as they are stored.
     pub(super) fn open<'archive, R: Read + Seek>(
         &self,
         archive: &'archive mut R,
     ) -> io::Result<io::Take<&'archive mut R>> {
-        let header = bytes_at(archive, self.offset, 30)?;
-        if !header.starts_with(b"PK\x03\x04") {
-            return Err(damaged("no file where the list says"));
-        }
-        let skip = u64::from(u16_at(&header, 26)) + u64::from(u16_at(&header, 28));
-        archive.seek(SeekFrom::Start(self.offset + 30 + skip))?;
+        let start = self.content(archive)?;
+        archive.seek(SeekFrom::Start(start))?;
         Ok(archive.take(self.packed))
     }
 }

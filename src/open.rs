@@ -3,38 +3,45 @@
 
 mod bzip2;
 mod format;
+mod rope;
 mod tar;
 mod unpack;
 mod zip;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use self::format::{Format, SAMPLE};
+use self::rope::Rope;
 use self::unpack::Unpacked;
 use self::zip::Checked;
 use crate::detect::{self, Context};
 use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
 use crate::kind::Kinds;
-use crate::text::{self, Document, Encoding, Outcome, Reader, Utf8};
+use crate::memory::Share;
+use crate::text::{self, Document, Reader, Scope, Strings, is_text};
 use crate::window::Window;
 
 /// How deep archives inside archives are opened.
 const DEEPEST: usize = 32;
 /// The stack of a thread that opens archives inside archives.
 pub(crate) const STACK: usize = 16 << 20;
-/// The largest zip archive inside another one, which has to be held in memory.
-const LARGEST_INNER: u64 = 256 << 20;
+/// A longer name in an archive is looked at as one text.
+const LONGEST_PATH: usize = 4096;
 /// What a small file can always unpack to.
-const LEAST_BUDGET: u64 = 1 << 30;
-/// How many times its own size a file can unpack to. Text goes to some hundred.
-const MOST_GROWTH: u64 = 1000;
+const LEAST_BUDGET: u64 = 256 << 20;
+/// How many times its own size a file can unpack to, the most that gzip can do.
+const MOST_GROWTH: u64 = 1100;
+/// The first line of a file that large content was put elsewhere for.
+const POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
 
 /// The name of a file, and of the files in it that lead to the one that is meant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -99,6 +106,8 @@ pub(crate) struct Report {
     pub histories: u64,
     /// Those of which only the last part is there.
     pub shallow: u64,
+    /// Files whose content is kept elsewhere, by the name that it has there.
+    pub pointers: Vec<(Name, String)>,
 }
 
 impl Report {
@@ -112,6 +121,24 @@ impl Report {
         self.bytes += other.bytes;
         self.histories += other.histories;
         self.shallow += other.shallow;
+    }
+
+    /// Adds another one with all that is in it.
+    pub(crate) fn add(&mut self, other: Self) {
+        self.add_counts(&other);
+        self.findings.extend(other.findings);
+        self.unread.extend(other.unread);
+        self.pointers.extend(other.pointers);
+    }
+
+    /// Names the files whose content is not here.
+    pub(crate) fn resolve(&mut self, is_here: impl Fn(&str) -> bool) {
+        for (name, id) in std::mem::take(&mut self.pointers) {
+            if !name.inside.is_empty() || !is_here(&id) {
+                let reason = "only says where Git LFS has the content. git lfs fetch --all gets it";
+                self.unread.push((name, Reason::Elsewhere(reason)));
+            }
+        }
     }
 }
 
@@ -166,8 +193,23 @@ impl<R: Read> Read for Metered<'_, R> {
     }
 }
 
-/// Reads one file and all that is in it.
-pub(crate) fn read(name: &Name, file: &File, size: u64, settings: Settings) -> Report {
+/// Opens a file and reads all that is in it.
+pub(crate) fn read_file(path: &Path, settings: Settings) -> Report {
+    let name = Name::new(path);
+    let opened = File::open(path).and_then(|file| {
+        let size = file.metadata()?.len();
+        Ok((file, size))
+    });
+    match opened {
+        Ok((file, size)) => read(&name, &file, size, settings),
+        Err(error) => Report {
+            unread: vec![(name, Reason::Failed(error.to_string()))],
+            ..Report::default()
+        },
+    }
+}
+
+fn read(name: &Name, file: &File, size: u64, settings: Settings) -> Report {
     // A file that grows is read up to where it was. Those of the kernel say zero.
     let length = if size == 0 { u64::MAX } else { size };
     let mut opener = Opener::new(settings, size);
@@ -188,16 +230,29 @@ pub(crate) fn read(name: &Name, file: &File, size: u64, settings: Settings) -> R
     opener.report
 }
 
+/// Looks at the last part of a name alone, such as that of a directory.
+pub(crate) fn read_name(name: &Name, settings: Settings) -> Report {
+    let mut opener = Opener::new(settings, 0);
+    opener.name(name);
+    opener.report
+}
+
+/// Whether this is the start of a picture or the like.
+pub(crate) fn is_media(sample: &[u8]) -> bool {
+    matches!(Format::of(sample), Format::Media(_))
+}
+
 /// Reads content that is not a file of its own, such as the standard input or
-/// one version of a file in a repository.
+/// one version of a file in a repository. Its name is not looked at.
 pub(crate) fn read_stream(
     name: &Name,
     content: &mut dyn Read,
     size: u64,
     settings: Settings,
+    share: Share,
 ) -> Report {
     let mut opener = Opener::new(settings, size);
-    opener.name(name);
+    opener.share = share;
     let mut counted = Counted(content, 0);
     opener.stream(name, Window::new(&mut counted as &mut dyn Read), 0);
     opener.report.bytes += counted.1;
@@ -214,19 +269,35 @@ impl Read for Counted<'_> {
     }
 }
 
-/// What a file is by its start, when it is read as text.
-#[derive(Clone, Copy)]
-enum Expected {
-    Text,
-    /// Plain strings, and between them bytes that belong to the format.
-    Strings,
-    Anything,
+/// The names of directories that were looked at in one archive.
+#[derive(Default)]
+struct Directories {
+    seen: HashSet<u64>,
+    hasher: RandomState,
+}
+
+impl Directories {
+    /// Those in front of a file that are new.
+    fn new_ones<'path>(&mut self, path: &'path [u8]) -> Vec<&'path [u8]> {
+        let ends = path
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| matches!(byte, b'/' | b'\\'));
+        let all = ends
+            .map(|(end, _)| &path[..end])
+            .filter(|directory| !directory.is_empty());
+        all.filter(|directory| self.seen.insert(self.hasher.hash_one(directory)))
+            .collect()
+    }
 }
 
 struct Opener {
     settings: Settings,
     budget: Rc<Budget>,
     report: Report,
+    share: Share,
+    /// The texts of the spreadsheet that is open.
+    strings: Strings,
 }
 
 impl Opener {
@@ -237,6 +308,8 @@ impl Opener {
             settings,
             budget: Rc::new(Budget(Cell::new(Some(budget)))),
             report: Report::default(),
+            share: Share::default(),
+            strings: Strings::default(),
         }
     }
 
@@ -258,7 +331,7 @@ impl Opener {
         } else if error.raw_os_error().is_some() {
             Reason::Failed(error.to_string())
         } else if error.kind() == io::ErrorKind::OutOfMemory {
-            Reason::Format("compressed in a way that takes more than 128 MiB of memory")
+            Reason::TooLarge
         } else {
             Reason::Damaged
         };
@@ -271,49 +344,51 @@ impl Opener {
         let path = name.last();
         let part = path
             .rsplit(|byte| *byte == b'/' || cfg!(windows) && *byte == b'\\')
-            .next()
+            .find(|part| !part.is_empty())
             .unwrap_or(&path);
         let mut at = tally.at(&Place::Name, &slot, Position::default());
         detect::scan(part, self.settings.kinds, Context::NAME, &mut at);
         self.found(name, tally);
     }
 
+    /// Looks at the names of the directories in front of a file in an archive.
+    fn directories(&mut self, name: &Name, member: &[u8], known: &mut Directories) {
+        if member.len() > LONGEST_PATH {
+            return self.texts(&name.enter(member), &Place::Name, [member]);
+        }
+        for directory in known.new_ones(member) {
+            self.name(&name.enter(directory));
+        }
+    }
+
     /// Reads what comes out of a file, whatever it is.
     fn stream(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {
-        let format = match window.peek(SAMPLE) {
-            Ok(sample) => Format::of(sample),
+        let sample = match window.peek(SAMPLE) {
+            Ok(sample) => sample,
             Err(error) => return self.failed(name, &error),
         };
-        if depth >= DEEPEST
-            && matches!(
-                format,
-                Format::Gzip
-                    | Format::Bzip2
-                    | Format::Xz
-                    | Format::Zstd
-                    | Format::Zip
-                    | Format::Tar
-            )
-        {
+        let format = Format::of(sample);
+        let is_packed = !matches!(
+            format,
+            Format::Text(_) | Format::Closed(_) | Format::Media(_)
+        );
+        if depth >= DEEPEST && is_packed {
             return self.unread(name, Reason::TooDeep);
         }
         match format {
-            Format::Text
-                if name
-                    .inside
-                    .last()
-                    .is_some_and(|member| text::is_document(member)) =>
-            {
-                self.text(name, Window::new(Document::new(window)), Expected::Text);
+            Format::Text(known) => {
+                if let Some(id) = pointer(sample) {
+                    self.report.pointers.push((name.clone(), id));
+                }
+                self.text(name, window, known);
             }
-            Format::Text => self.text(name, window, Expected::Text),
-            Format::Strings => self.text(name, window, Expected::Strings),
-            Format::Unknown => self.text(name, window, Expected::Anything),
-            Format::Wide(encoding) => self.wide(name, window, encoding),
             Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd => {
+                if let Some(original) = original_name(sample).map(<[u8]>::to_vec) {
+                    self.texts(name, &Place::Name, [&original[..]]);
+                }
                 let budget = Rc::clone(&self.budget);
                 let mut unpacked = Metered {
-                    inner: Unpacked::new(window),
+                    inner: Unpacked::new(window, &self.share),
                     budget: &budget,
                 };
                 self.stream(name, Window::new(&mut unpacked as &mut dyn Read), depth + 1);
@@ -328,40 +403,60 @@ impl Opener {
         }
     }
 
-    fn text(&mut self, name: &Name, window: Window<impl Read>, expected: Expected) {
+    /// Looks at texts that belong to a file and are not its content.
+    fn texts<'text>(
+        &mut self,
+        name: &Name,
+        place: &Place,
+        texts: impl IntoIterator<Item = &'text [u8]>,
+    ) {
+        let (mut tally, slot) = (Tally::default(), Slot::default());
+        for (row, text) in texts.into_iter().enumerate() {
+            let position = Position {
+                line: 1,
+                row: row as u64,
+                character: 0,
+            };
+            detect::scan(
+                text,
+                self.settings.kinds,
+                Context::TEXT,
+                &mut tally.at(place, &slot, position),
+            );
+        }
+        self.found(name, tally);
+    }
+
+    fn text(&mut self, name: &Name, mut window: Window<impl Read>, known: u64) {
         let mut tally = Tally::default();
         let kinds = self.settings.kinds;
         let context = Context {
             names_authors: names_authors(name),
-            // The cells of a spreadsheet are kept as text.
-            is_cell: name
-                .inside
-                .last()
-                .is_some_and(|member| text::is_sheet(member)),
             ..Context::TEXT
         };
-        let result = Reader::new(window, kinds, context, &mut tally).read();
+        let starts_well = window.peek(SAMPLE).is_ok_and(is_text);
+        let scope = Scope {
+            kinds,
+            context,
+            tally: &mut tally,
+        };
+        let result = match name.inside.last().and_then(|member| Document::of(member)) {
+            Some(Document::Sheet) => text::read_sheet(window, &mut self.strings, scope),
+            Some(Document::Text) => text::read_document(window, scope),
+            None => Reader::new(window, known, kinds, context, &mut tally).read(),
+        };
         self.found(name, tally);
         self.report.files += 1;
         match result {
             Err(error) => self.failed(name, &error),
-            Ok(outcome) => match (expected, outcome) {
-                (Expected::Anything, _) => self.unread(name, Reason::Binary),
-                (Expected::Text, Outcome::Mixed) => self.unread(name, Reason::TextEnds),
-                _ => {}
-            },
+            Ok(0) => {}
+            Ok(_) if starts_well => self.unread(name, Reason::TextEnds),
+            Ok(_) => self.unread(name, Reason::Binary),
         }
     }
 
-    fn wide(&mut self, name: &Name, window: Window<&mut dyn Read>, encoding: Encoding) {
-        self.text(
-            name,
-            Window::new(Utf8::new(window, encoding)),
-            Expected::Text,
-        );
-    }
-
     fn tar(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {
+        let mut directories = Directories::default();
         loop {
             let entry = match tar::next(&mut window) {
                 Ok(Some(entry)) => entry,
@@ -369,6 +464,7 @@ impl Opener {
                 Err(error) => return self.failed(name, &error),
             };
             let inner = name.enter(&entry.name);
+            self.directories(name, &entry.name, &mut directories);
             if !entry.is_file {
                 if let Err(error) = tar::finish(&mut window, &entry, 0) {
                     return self.failed(name, &error);
@@ -384,6 +480,13 @@ impl Opener {
                 depth + 1,
             );
             let read = before - content.limit();
+            if entry.name == b"toc.dat"
+                && matches!(self.report.unread.last(), Some((last, _)) if *last == inner)
+            {
+                // The names of the columns are only in this list.
+                self.report.unread.pop();
+                self.unread(name, Reason::Format(format::POSTGRES));
+            }
             if self.budget.is_spent() {
                 return self.unread_rest(name);
             }
@@ -402,21 +505,35 @@ impl Opener {
     }
 
     /// The list of files is at the end, so all of it has to be in memory.
-    fn inner_zip(&mut self, name: &Name, window: Window<&mut dyn Read>, depth: usize) {
-        let mut content = Vec::new();
-        match window.take(LARGEST_INNER + 1).read_to_end(&mut content) {
+    fn inner_zip(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {
+        match Rope::read(&mut window, &self.share) {
             Err(error) => self.failed(name, &error),
-            Ok(_) if content.len() as u64 > LARGEST_INNER => self.unread(name, Reason::TooLarge),
-            Ok(_) => self.zip(name, &mut Cursor::new(content), depth),
+            Ok(mut content) => self.zip(name, &mut content, depth),
         }
     }
 
     fn zip(&mut self, name: &Name, archive: &mut (impl Read + Seek), depth: usize) {
-        let entries = match zip::entries(archive) {
-            Ok(entries) => entries,
+        let list = match zip::list(archive, &self.share) {
+            Ok(list) => list,
             Err(error) => return self.failed(name, &error),
         };
-        for entry in entries {
+        self.texts(name, &Place::Text, list.comments.iter().map(Vec::as_slice));
+        match list.has_more(archive) {
+            Ok(false) => {}
+            Ok(true) => self.unread(name, Reason::Unlisted),
+            Err(error) => self.failed(name, &error),
+        }
+        let is_workbook = list
+            .entries
+            .iter()
+            .any(|entry| text::is_workbook(&entry.name));
+        let before = is_workbook.then(|| {
+            let strings = self.strings(name, archive, &list);
+            std::mem::replace(&mut self.strings, strings.unwrap_or_default())
+        });
+        let mut directories = Directories::default();
+        for entry in &list.entries {
+            self.directories(name, &entry.name, &mut directories);
             if entry.is_directory() {
                 continue;
             }
@@ -426,43 +543,119 @@ impl Opener {
                 self.unread(&inner, Reason::Encrypted);
                 continue;
             }
-            let packed = match entry.open(archive) {
-                Ok(packed) => packed,
-                Err(error) => {
-                    self.failed(&inner, &error);
-                    continue;
-                }
-            };
-            let budget = Rc::clone(&self.budget);
-            if entry.method == 0 {
-                let mut content = Checked::new(packed, &entry);
-                self.stream(
-                    &inner,
-                    Window::new(&mut content as &mut dyn Read),
-                    depth + 1,
-                );
-            } else if let Some(unpacked) = Unpacked::of_method(entry.method, entry.size, packed) {
-                let metered = Metered {
-                    inner: unpacked,
-                    budget: &budget,
-                };
-                let mut content = Checked::new(metered, &entry);
-                self.stream(
-                    &inner,
-                    Window::new(&mut content as &mut dyn Read),
-                    depth + 1,
-                );
-            } else {
-                self.unread(
-                    &inner,
-                    Reason::Format("compressed in a way that is not known"),
-                );
+            if self.strings.has_any() && Strings::is_name(&entry.name) {
+                continue;
             }
+            self.entry(&inner, archive, entry, depth);
             if self.budget.is_spent() {
-                return self.unread_rest(name);
+                self.unread_rest(name);
+                break;
+            }
+        }
+        if let Some(before) = before {
+            let strings = std::mem::replace(&mut self.strings, before);
+            let entry = list
+                .entries
+                .iter()
+                .find(|entry| Strings::is_name(&entry.name));
+            if let Some(entry) = entry {
+                // Texts that no cell shows are still in the file.
+                self.texts(&name.enter(&entry.name), &Place::Text, strings.unused());
+                self.report.files += u64::from(strings.has_any());
             }
         }
     }
+
+    /// The texts of a spreadsheet. When they cannot be kept, the file with them is
+    /// read as any other.
+    fn strings(
+        &mut self,
+        name: &Name,
+        archive: &mut (impl Read + Seek),
+        list: &zip::List,
+    ) -> Option<Strings> {
+        let entry = list
+            .entries
+            .iter()
+            .find(|entry| Strings::is_name(&entry.name))?;
+        let packed = entry.open(archive).ok()?;
+        let budget = Rc::clone(&self.budget);
+        let share = self.share.clone();
+        let strings = match open(entry, packed, &budget, &share) {
+            Ok(Some(mut content)) => Strings::read(&mut content, &share),
+            _ => return None,
+        };
+        if matches!(&strings, Err(error) if error.kind() == io::ErrorKind::OutOfMemory) {
+            self.unread(&name.enter(&entry.name), Reason::TooLarge);
+        }
+        strings.ok()
+    }
+
+    /// Reads one file of an archive.
+    fn entry(
+        &mut self,
+        name: &Name,
+        archive: &mut (impl Read + Seek),
+        entry: &zip::Entry,
+        depth: usize,
+    ) {
+        let budget = Rc::clone(&self.budget);
+        let share = self.share.clone();
+        let opened = entry
+            .open(archive)
+            .and_then(|packed| open(entry, packed, &budget, &share));
+        match opened {
+            Ok(Some(mut content)) => {
+                self.stream(name, Window::new(&mut content as &mut dyn Read), depth + 1);
+            }
+            Ok(None) => self.unread(
+                name,
+                Reason::Format("compressed in a way that is not known"),
+            ),
+            Err(error) => self.failed(name, &error),
+        }
+    }
+}
+
+/// The content of a file in a zip archive, or nothing when it is packed in a way
+/// that is not known.
+fn open<'open>(
+    entry: &zip::Entry,
+    packed: impl Read + 'open,
+    budget: &'open Budget,
+    share: &Share,
+) -> io::Result<Option<Checked<Box<dyn Read + 'open>>>> {
+    if entry.method == 0 {
+        return Ok(Some(Checked::new(Box::new(packed), entry)));
+    }
+    let unpacked = Unpacked::of_method(entry.method, entry.size, packed, share)?;
+    Ok(unpacked
+        .map(|inner| Checked::new(Box::new(Metered { inner, budget }) as Box<dyn Read>, entry)))
+}
+
+/// The name of the content that a small file of Git LFS stands for.
+fn pointer(sample: &[u8]) -> Option<String> {
+    const ID: &[u8] = b"\noid sha256:";
+    let rest = sample.strip_prefix(POINTER)?;
+    let start = memchr::memmem::find(rest, ID)? + ID.len();
+    let id = rest.get(start..start + 64)?;
+    let is_id = sample.len() < 1024 && id.iter().all(u8::is_ascii_hexdigit);
+    is_id.then(|| String::from_utf8_lossy(id).into_owned())
+}
+
+/// The name that a file had before gzip packed it.
+fn original_name(sample: &[u8]) -> Option<&[u8]> {
+    let flags = *sample.get(3)?;
+    if !sample.starts_with(b"\x1f\x8b") || flags & 8 == 0 {
+        return None;
+    }
+    let extra = if flags & 4 == 0 {
+        0
+    } else {
+        2 + usize::from(*sample.get(10)?) + (usize::from(*sample.get(11)?) << 8)
+    };
+    let name = sample.get(10 + extra..)?;
+    name.get(..memchr::memchr(0, name)?)
 }
 
 /// Files in which the mail addresses are those of the people who made them.

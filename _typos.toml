@@ -2,6 +2,7 @@
 caf = "caf"
 conectix = "conectix"
 ba = "ba"
+mobiel = "mobiel"
 
 [default]
 extend-ignore-re = ["\\b[A-Z]{2}[0-9]+[nac].*"]
