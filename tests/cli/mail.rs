@@ -24,8 +24,27 @@ fn unread(name: &str, content: impl AsRef<[u8]>) -> (Option<i32>, Vec<String>) {
     (run.code, reasons)
 }
 
-const CSV: &str = "YnNuOzk5OTkwMDA1NQpic246OTk5OTAwMDE4CmJzbjs5OTk5MDAwMDYK";
-const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+/// A CSV file with numbers in base64, made here so that no word of it is a text.
+fn csv() -> String {
+    let bytes = b"bsn;999900055
+bsn;999900018
+bsn;999900006
+";
+    let sign = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let number = three
+            .iter()
+            .fold(0_u32, |all, byte| all << 8 | u32::from(*byte))
+            << (8 * (3 - three.len()));
+        for at in 0..=three.len() {
+            text.push(char::from(sign[(number >> (18 - 6 * at) & 63) as usize]));
+        }
+        text.push_str(&"=".repeat(3 - three.len()));
+    }
+    text
+}
+const PICTURE: &str = "aGVsbG8gd29ybGQgdGhpcyBpcyBubyBwaWN0dXJl";
 
 fn encoded() -> (Option<i32>, Vec<String>) {
     (Some(3), vec!["encoded".to_owned()])
@@ -75,8 +94,9 @@ fn joined_lines_have_a_limit() {
 
 #[test]
 fn a_pdf_in_base64_is_named_and_a_picture_is_counted() {
+    let csv = csv();
     let pdf = format!(
-        "Content-Type: application/pdf; name=x.pdf\nContent-Transfer-Encoding: base64\n\n{CSV}\n"
+        "Content-Type: application/pdf; name=x.pdf\nContent-Transfer-Encoding: base64\n\n{csv}\n"
     );
     assert_eq!(unread("a.eml", pdf), encoded());
     for (kind, what) in [
@@ -95,7 +115,8 @@ fn a_pdf_in_base64_is_named_and_a_picture_is_counted() {
 
 #[test]
 fn base64_is_found_in_every_piece_of_text_and_every_cell() {
-    let data = format!("data:text/csv;base64,{CSV}");
+    let csv = csv();
+    let data = format!("data:text/csv;base64,{csv}");
     // A long line, with a picture first and the content second.
     let long = format!(
         "{{\"a\":\"data:image/png;base64,{PICTURE}\",\"b\":\"{data}\",\"c\":\"{}\"}}\n",
@@ -108,7 +129,7 @@ fn base64_is_found_in_every_piece_of_text_and_every_cell() {
     assert_eq!(unread("a.csv", cell), encoded());
     let insert = format!("INSERT INTO a (id, file) VALUES (1, '{data}');\n");
     assert_eq!(unread("a.sql", insert), encoded());
-    let folded = format!("Content-Type: text/csv\nContent-Transfer-Encoding:\n base64\n\n{CSV}\n");
+    let folded = format!("Content-Type: text/csv\nContent-Transfer-Encoding:\n base64\n\n{csv}\n");
     assert_eq!(unread("a.eml", folded), encoded());
     let picture = format!("<img src=\"data:image/png;base64,{PICTURE}\">\n");
     assert_eq!(unread("b.html", picture).0, Some(0));
