@@ -13,16 +13,15 @@ use std::time::Duration;
 
 use globset::GlobSet;
 
+use crate::fault::guarded;
 use crate::finding::Reason;
 use crate::history;
-use crate::open::{self, Name, Report, Settings};
+use crate::open::{self, Name, Report, STACK, Settings};
 
 /// Files that wait for a thread.
 const WAITING: usize = 256;
 /// How often the progress is told.
 const TICK: Duration = Duration::from_millis(500);
-/// The stack of a thread, for archives inside archives.
-const STACK: usize = 16 << 20;
 
 /// Directories without files of anybody. Reading some of them never ends.
 const KERNEL: [&str; 3] = ["/dev", "/proc", "/sys"];
@@ -39,7 +38,7 @@ pub(crate) struct Plan<'run> {
 /// What the run tells while it goes on.
 pub(crate) enum News {
     Report(Report),
-    /// Files done until now, and their bytes.
+    /// Files done until now, and the bytes that were read or unpacked.
     Progress {
         files: u64,
         bytes: u64,
@@ -136,19 +135,21 @@ fn collect<E>(
     tell: &mut impl FnMut(News) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut early = BTreeMap::new();
-    let (mut next, mut files, mut bytes) = (0, 0, 0);
+    let (mut next, mut files) = (0, 0);
     loop {
         match reports.recv_timeout(TICK) {
             Ok((number, report)) => {
                 files += report.files;
-                bytes += report.bytes;
                 early.insert(number, report);
                 while let Some(report) = early.remove(&next) {
                     tell(News::Report(report))?;
                     next += 1;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => tell(News::Progress { files, bytes })?,
+            Err(RecvTimeoutError::Timeout) => tell(News::Progress {
+                files,
+                bytes: open::DONE.load(Ordering::Relaxed),
+            })?,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
@@ -172,13 +173,19 @@ fn work(waiting: &Mutex<Receiver<Job>>, results: &Sender<(u64, Report)>, plan: C
         if is_stopped.load(Ordering::Relaxed) {
             continue;
         }
-        let report = if job.is_repository {
-            // It takes all threads itself, so one at a time.
-            let _alone = repositories.lock().unwrap_or_else(PoisonError::into_inner);
-            history::read(&job.path, settings, threads)
-        } else {
-            read(&job.path, settings)
-        };
+        let report = guarded(|| {
+            if job.is_repository {
+                // It takes all threads itself, so one at a time.
+                let _alone = repositories.lock().unwrap_or_else(PoisonError::into_inner);
+                history::read(&job.path, settings, threads)
+            } else {
+                read(&job.path, settings)
+            }
+        });
+        let report = report.unwrap_or_else(|| Report {
+            unread: vec![(Name::new(job.path.as_path()), Reason::Fault)],
+            ..Report::default()
+        });
         // Nobody listens any more, and what waits is taken away until the walk ends.
         _ = results.send((job.number, report));
     }

@@ -172,11 +172,12 @@ impl<R: Read> Reader<'_, R> {
             }
             let ready = self.window.ready();
             // All up to the next sign belongs to the value.
-            let is_sign = |byte: &u8| match *byte {
-                b'"' | b'\n' => true,
-                byte => !quoted && byte == layout.separator,
+            let plain = if quoted {
+                memchr::memchr2(b'"', b'\n', ready)
+            } else {
+                memchr::memchr3(b'"', b'\n', layout.separator, ready)
             };
-            let plain = ready.iter().position(is_sign).unwrap_or(ready.len());
+            let plain = plain.unwrap_or(ready.len());
             value.extend_from_slice(&ready[..plain]);
             is_new &= plain == 0;
             let sign = ready.get(plain).copied();

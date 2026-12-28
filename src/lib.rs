@@ -6,6 +6,7 @@ mod accept;
 mod check;
 pub mod cli;
 mod detect;
+mod fault;
 mod finding;
 mod history;
 mod kind;

@@ -59,14 +59,14 @@ printed. place, at_most and until can be left out:
 With --json every line is one object. The field type says which:
   finding    path, path_masked, commit, place, table, column, column_name, kind,
              title, certainty (sure or possible), values, rows, lines (the first
-             20), character, versions,
-             accepted
+             20), character, versions, accepted
   not_read   path, path_masked, commit, reason, message
   summary    version, files, bytes, sure, possible, accepted, examples, not_read,
              media, excluded, histories, histories_shallow, histories_left_out,
              links, devices, complete
-Fields that say nothing are left out. commit has id, and known when a commit has
-the content.
+reason is failed, encrypted, damaged, format, binary, text_ends, too_deep,
+too_large, too_much, missing or fault. commit has id, and known says whether a
+commit has the content. Fields that say nothing are left out.
 
 Examples:
   personsweep scan /var/log

@@ -14,6 +14,7 @@ use std::io::{self, Cursor, Read, Seek};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use self::format::{Format, SAMPLE};
 use self::unpack::Unpacked;
@@ -26,6 +27,8 @@ use crate::window::Window;
 
 /// How deep archives inside archives are opened.
 const DEEPEST: usize = 32;
+/// The stack of a thread that opens archives inside archives.
+pub(crate) const STACK: usize = 16 << 20;
 /// The largest zip archive inside another one, which has to be held in memory.
 const LARGEST_INNER: u64 = 256 << 20;
 /// What a small file can always unpack to.
@@ -135,6 +138,20 @@ impl Budget {
     }
 }
 
+/// Bytes that were read or unpacked until now by all threads, for the progress.
+pub(crate) static DONE: AtomicU64 = AtomicU64::new(0);
+
+/// Counts what comes from the disk for the progress.
+struct FromDisk<'file>(&'file File);
+
+impl Read for FromDisk<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.0.read(into)?;
+        DONE.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
 struct Metered<'budget, R> {
     inner: R,
     budget: &'budget Budget,
@@ -144,6 +161,7 @@ impl<R: Read> Read for Metered<'_, R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let count = self.inner.read(into)?;
         self.budget.take(count)?;
+        DONE.fetch_add(count as u64, Ordering::Relaxed);
         Ok(count)
     }
 }
@@ -154,7 +172,7 @@ pub(crate) fn read(name: &Name, file: &File, size: u64, settings: Settings) -> R
     let length = if size == 0 { u64::MAX } else { size };
     let mut opener = Opener::new(settings, size);
     opener.name(name);
-    let mut window = Window::new(file.take(length));
+    let mut window = Window::new(FromDisk(file).take(length));
     let is_zip = window
         .peek(SAMPLE)
         .is_ok_and(|sample| Format::of(sample) == Format::Zip);
@@ -194,6 +212,15 @@ impl Read for Counted<'_> {
         self.1 += count as u64;
         Ok(count)
     }
+}
+
+/// What a file is by its start, when it is read as text.
+#[derive(Clone, Copy)]
+enum Expected {
+    Text,
+    /// Plain strings, and between them bytes that belong to the format.
+    Strings,
+    Anything,
 }
 
 struct Opener {
@@ -277,10 +304,11 @@ impl Opener {
                     .last()
                     .is_some_and(|member| text::is_document(member)) =>
             {
-                self.text(name, Window::new(Document::new(window)), false);
+                self.text(name, Window::new(Document::new(window)), Expected::Text);
             }
-            Format::Text => self.text(name, window, false),
-            Format::Unknown => self.text(name, window, true),
+            Format::Text => self.text(name, window, Expected::Text),
+            Format::Strings => self.text(name, window, Expected::Strings),
+            Format::Unknown => self.text(name, window, Expected::Anything),
             Format::Wide(encoding) => self.wide(name, window, encoding),
             Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd => {
                 let budget = Rc::clone(&self.budget);
@@ -300,7 +328,7 @@ impl Opener {
         }
     }
 
-    fn text(&mut self, name: &Name, window: Window<impl Read>, is_binary: bool) {
+    fn text(&mut self, name: &Name, window: Window<impl Read>, expected: Expected) {
         let mut tally = Tally::default();
         let kinds = self.settings.kinds;
         let context = Context {
@@ -317,14 +345,20 @@ impl Opener {
         self.report.files += 1;
         match result {
             Err(error) => self.failed(name, &error),
-            Ok(_) if is_binary => self.unread(name, Reason::Binary),
-            Ok(Outcome::Mixed) => self.unread(name, Reason::TextEnds),
-            Ok(Outcome::Text) => {}
+            Ok(outcome) => match (expected, outcome) {
+                (Expected::Anything, _) => self.unread(name, Reason::Binary),
+                (Expected::Text, Outcome::Mixed) => self.unread(name, Reason::TextEnds),
+                _ => {}
+            },
         }
     }
 
     fn wide(&mut self, name: &Name, window: Window<&mut dyn Read>, encoding: Encoding) {
-        self.text(name, Window::new(Utf8::new(window, encoding)), false);
+        self.text(
+            name,
+            Window::new(Utf8::new(window, encoding)),
+            Expected::Text,
+        );
     }
 
     fn tar(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {

@@ -94,8 +94,31 @@ fn a_repository_with_the_new_hash_is_read() {
 }
 
 #[test]
+fn a_repository_with_the_new_list_of_branches_is_read() {
+    let place = Place::with(&[("repo/x", "x")]);
+    let started = Command::new("git")
+        .current_dir(place.path("repo"))
+        .args(["init", "--quiet", "--ref-format=reftable"])
+        .status();
+    if !started.expect("git starts").success() {
+        // Git before 2.45 does not know it.
+        return;
+    }
+    place.write("repo/data/users.csv", TABLE);
+    commit(&place, "repo", "Add users");
+    std::fs::remove_file(place.path("repo/data/users.csv")).expect("the file is removed");
+    is_found(&place);
+}
+
+#[test]
 fn a_bare_repository_is_read() {
     let place = removed(&[]);
+    let mut run = place.command(&["scan", "--json", ".git"]);
+    let output = run
+        .current_dir(place.path("repo"))
+        .output()
+        .expect("the program starts");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"path\":\"./data/users.csv\""));
     git(
         &place,
         ".",
@@ -204,16 +227,22 @@ fn authors_are_not_reported() {
 #[test]
 fn an_archive_in_the_history_is_opened() {
     let place = Place::new();
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/archives/nested.zip");
-    place.write(
-        "repo/old.zip",
-        std::fs::read(archive).expect("the archive is read"),
-    );
+    let archives = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/archives");
+    for (name, archive) in [("repo/old.zip", "nested.zip"), ("repo/deep", "deep.gz")] {
+        place.write(
+            name,
+            std::fs::read(archives.join(archive)).expect("the archive is read"),
+        );
+    }
     git(&place, "repo", &["init", "--quiet"]);
     commit(&place, "repo", "One");
-    std::fs::remove_file(place.path("repo/old.zip")).expect("the file is removed");
+    for name in ["repo/old.zip", "repo/deep"] {
+        std::fs::remove_file(place.path(name)).expect("the file is removed");
+    }
+    let run = scan(&place);
+    assert_eq!(run.of("not_read")[0]["reason"], "too_deep");
     assert_eq!(
-        found(&scan(&place))[0],
+        found(&run)[0],
         "repo/old.zip!/in2.tgz!/in1.zip!/users.csv | column 2 (bsn) | nl-bsn 2"
     );
 }

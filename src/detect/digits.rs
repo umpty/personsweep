@@ -1,7 +1,7 @@
 //! Bank accounts, cards and the numbers that a country gives to a person.
 
 use super::example::is_example;
-use super::{Hit, LONGEST_WORD, Line, Sink, Strength, separator};
+use super::{Hit, LONGEST_WORD, Line, Sink, Strength, is_word, separator};
 use crate::check::{self, passes};
 use crate::kind::{Kind, Kinds};
 use crate::label::Label;
@@ -80,6 +80,18 @@ const FORMS: &[Form] = &[
     form(&[7, 1], one(Kind::IePps), NONE),
     form(&[7, 2], one(Kind::IePps), NONE),
 ];
+
+/// Which lengths the second part of a number can have, as bits, by that of the
+/// first.
+const FOLLOWS: [u16; 14] = {
+    let mut follows = [0; 14];
+    let mut at = 0;
+    while at < FORMS.len() {
+        follows[FORMS[at].parts[0]] |= 1 << FORMS[at].parts[1];
+        at += 1;
+    }
+    follows
+};
 
 /// Kinds that are written without separators, by the length of the number.
 fn unbroken(word: &[u8]) -> Kinds {
@@ -182,7 +194,7 @@ impl Parts {
             let length = text[at + gap..]
                 .iter()
                 .take(LONGEST_WORD)
-                .take_while(|byte| byte.is_ascii_alphanumeric())
+                .take_while(|byte| is_word(**byte))
                 .count();
             if length == 0 {
                 break;
@@ -421,10 +433,9 @@ impl Line<'_> {
         let next = rest[gap..]
             .iter()
             .take(8)
-            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .take_while(|byte| is_word(**byte))
             .count();
-        let is_known = |form: &Form| form.parts[0] == end - start && form.parts[1] == next;
-        gap > 0 && next > 0 && (FORMS.iter().any(is_known))
+        gap > 0 && FOLLOWS[end - start] >> next & 1 == 1
     }
 
     /// The Finnish code has a separator that belongs to it.
@@ -462,7 +473,7 @@ impl Line<'_> {
         let (before, after) = (&self.text[..start], &self.text[end..]);
         matches!(before, [.., b'0'..=b'9', b'.'])
             || matches!(after, [b'.', b'0'..=b'9', ..])
-            || after.starts_with(b"@")
+            || matches!(after, [b'@', ..])
     }
 
     /// Whether signs join the word to other numbers, as in the code of an order.

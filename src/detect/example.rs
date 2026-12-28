@@ -1,6 +1,9 @@
 //! Values that banks, card schemes, governments and standards print as an
 //! example. They belong to nobody.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
 use crate::kind::Kind;
 
 const EXAMPLES: &[(Kind, &str)] = &[
@@ -65,12 +68,16 @@ SE7280000810340009783242 CH5604835012345678009",
     (Kind::DkCpr, "0707614285"),
 ];
 
+static KNOWN: LazyLock<HashSet<(Kind, &[u8])>> = LazyLock::new(|| {
+    let values = |(kind, values): &(Kind, &'static str)| {
+        let kind = *kind;
+        values.split(' ').map(move |value| (kind, value.as_bytes()))
+    };
+    EXAMPLES.iter().flat_map(values).collect()
+});
+
 pub(super) fn is_example(kind: Kind, value: &[u8]) -> bool {
-    EXAMPLES
-        .iter()
-        .filter(|(of, _)| *of == kind)
-        .flat_map(|(_, values)| values.split(' '))
-        .any(|example| example.as_bytes() == value)
+    KNOWN.contains(&(kind, value))
 }
 
 /// Domains that are set apart for examples and tests.

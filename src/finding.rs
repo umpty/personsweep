@@ -306,6 +306,8 @@ pub(crate) enum Reason {
     TooMuch,
     /// So many objects of a repository are not there or cannot be understood.
     Missing(u64),
+    /// This program failed on it.
+    Fault,
 }
 
 impl Reason {
@@ -322,6 +324,7 @@ impl Reason {
             Self::TooLarge => "too_large",
             Self::TooMuch => "too_much",
             Self::Missing(_) => "missing",
+            Self::Fault => "fault",
         }
     }
 }
@@ -339,6 +342,7 @@ impl std::fmt::Display for Reason {
             }
             Self::TooDeep => "too many archives inside each other",
             Self::TooLarge => "too large to hold in memory",
+            Self::Fault => "not understood, because of a fault in personsweep. Please report it",
             Self::Missing(1) => "an object that is not there or is damaged",
             Self::Missing(_) => "objects that are not there or are damaged",
             Self::TooMuch => "unpacks to more than --max-unpacked allows. The rest was not read",

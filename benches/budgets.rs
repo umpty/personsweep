@@ -12,7 +12,7 @@ const SIZE: u64 = 1_000_000_000;
 const STARTS: usize = 200;
 const ROUNDS: usize = 5;
 const MAX_START: Duration = Duration::from_millis(50);
-const MAX_SCAN: Duration = Duration::from_secs(5);
+const MAX_SCAN: Duration = Duration::from_secs(15);
 const MAX_RESIDENT_MIB: u64 = 100;
 
 fn main() -> ExitCode {

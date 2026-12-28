@@ -9,6 +9,8 @@ pub(super) const SAMPLE: usize = 8 << 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Format {
     Text,
+    /// All strings in it are plain text, such as the translations of a program.
+    Strings,
     Wide(Encoding),
     Gzip,
     Bzip2,
@@ -157,8 +159,8 @@ impl Format {
             [_, _, _, _, b'f', b't', b'y', b'p', ..] => return Self::Media("film"),
             // What Python makes of a program.
             [_, b'\r', b'\r', b'\n', ..] => return Self::Media("program"),
-            // Translations, which are plain text with zeros between them.
-            [0xde, 0x12, 0x04, 0x95, ..] | [0x95, 0x04, 0x12, 0xde, ..] => return Self::Text,
+            // The translations that programs load.
+            [0xde, 0x12, 0x04, 0x95, ..] | [0x95, 0x04, 0x12, 0xde, ..] => return Self::Strings,
             _ => {}
         }
         if tar::is_header(sample) {

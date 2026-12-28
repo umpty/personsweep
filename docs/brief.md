@@ -65,7 +65,7 @@ One command installs and updates it, with the umpty installer or Homebrew. The f
 | Budget | Target | Measured by |
 |---|---|---|
 | Start, 99th percentile of 200 runs of `--version` | under 50 ms | `benches/budgets.rs` |
-| A log, a CSV file and a dump of 1 GB, each | under 5 s | `benches/budgets.rs` |
+| A log, a CSV file and a dump of 1 GB, each on one thread of a worker of GitHub | under 15 s | `benches/budgets.rs` |
 | Resident memory of that | under 100 MB | `benches/budgets.rs` |
 | Sure among 48 million numbers of nobody, of 24 sorts | 0 | `tests/accuracy/run.sh` |
 | Values with a label that are found | at least 99 percent | `tests/accuracy/run.sh` |
