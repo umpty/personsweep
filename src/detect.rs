@@ -357,14 +357,13 @@ pub(crate) fn is_time(text: &[u8]) -> bool {
 fn separator(text: &[u8]) -> usize {
     match text {
         [0xc2, 0xa0 | 0xad, ..] => 2,
-        // The same in the older encoding of Western Europe.
-        [0xa0 | 0xad, ..] => 1,
         // The first as in `850730 / 1234`.
         [b' ', b'/' | b'-', b' ', ..]
         | [0xe2, 0x80, 0x82..=0x8b | 0x90..=0x95 | 0xaf, ..]
         | [0xe2, 0x88, 0x92, ..]
         | [b'%', b'2', b'0' | b'D' | b'd', ..] => 3,
-        [b' ' | b'-' | b'.' | b'/' | b'_', ..] => 1,
+        // The hard space and the soft hyphen are one byte in the older encoding of Western Europe.
+        [b' ' | b'-' | b'.' | b'/' | b'_' | 0xa0 | 0xad, ..] => 1,
         [b'&', ..] => [
             &b"&nbsp;"[..],
             b"&#160;",

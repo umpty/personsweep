@@ -235,12 +235,15 @@ fn a_hard_space_of_the_older_encoding_is_a_separator() {
 
 #[test]
 fn parts_inside_parts_have_a_depth_that_is_read() {
-    let mut mail = String::new();
-    for at in 0..3000 {
-        mail.push_str(&format!(
-            "Content-Type: multipart/mixed; boundary=b{at}\n\n--b{at}\n"
-        ));
-    }
+    let mut mail: String = (0..3000)
+        .map(|at| {
+            "Content-Type: multipart/mixed; boundary=b".to_owned()
+                + &at.to_string()
+                + "\n\n--b"
+                + &at.to_string()
+                + "\n"
+        })
+        .collect();
     mail.push_str("Subject: x\n\nHello\n");
     let (code, reasons) = unread("a.eml", mail);
     assert_eq!(code, Some(3));
