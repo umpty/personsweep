@@ -79,6 +79,17 @@ fn a_binary_file_is_read_for_loose_text_and_named() {
 }
 
 #[test]
+fn translations_of_programs_are_read() {
+    let mut content = vec![0xde, 0x12, 0x04, 0x95];
+    content.extend((0..4000_u32).flat_map(|at| (at % 9).to_le_bytes()));
+    content.extend_from_slice(b"Asked by\0bsn 999900055\0");
+    let place = Place::new();
+    place.write("django.mo", content);
+    let run = place.run(&["scan", "--json", "django.mo"]);
+    assert_eq!((found(&run).len(), run.of("not_read").len()), (1, 0));
+}
+
+#[test]
 fn pictures_are_counted() {
     let place = Place::new();
     place.write("a.png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0");

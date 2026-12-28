@@ -214,6 +214,15 @@ impl Read for Counted<'_> {
     }
 }
 
+/// What a file is by its start, when it is read as text.
+#[derive(Clone, Copy)]
+enum Expected {
+    Text,
+    /// Plain strings, and between them bytes that belong to the format.
+    Strings,
+    Anything,
+}
+
 struct Opener {
     settings: Settings,
     budget: Rc<Budget>,
@@ -295,10 +304,11 @@ impl Opener {
                     .last()
                     .is_some_and(|member| text::is_document(member)) =>
             {
-                self.text(name, Window::new(Document::new(window)), false);
+                self.text(name, Window::new(Document::new(window)), Expected::Text);
             }
-            Format::Text => self.text(name, window, false),
-            Format::Unknown => self.text(name, window, true),
+            Format::Text => self.text(name, window, Expected::Text),
+            Format::Strings => self.text(name, window, Expected::Strings),
+            Format::Unknown => self.text(name, window, Expected::Anything),
             Format::Wide(encoding) => self.wide(name, window, encoding),
             Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd => {
                 let budget = Rc::clone(&self.budget);
@@ -318,7 +328,7 @@ impl Opener {
         }
     }
 
-    fn text(&mut self, name: &Name, window: Window<impl Read>, is_binary: bool) {
+    fn text(&mut self, name: &Name, window: Window<impl Read>, expected: Expected) {
         let mut tally = Tally::default();
         let kinds = self.settings.kinds;
         let context = Context {
@@ -335,14 +345,20 @@ impl Opener {
         self.report.files += 1;
         match result {
             Err(error) => self.failed(name, &error),
-            Ok(_) if is_binary => self.unread(name, Reason::Binary),
-            Ok(Outcome::Mixed) => self.unread(name, Reason::TextEnds),
-            Ok(Outcome::Text) => {}
+            Ok(outcome) => match (expected, outcome) {
+                (Expected::Anything, _) => self.unread(name, Reason::Binary),
+                (Expected::Text, Outcome::Mixed) => self.unread(name, Reason::TextEnds),
+                _ => {}
+            },
         }
     }
 
     fn wide(&mut self, name: &Name, window: Window<&mut dyn Read>, encoding: Encoding) {
-        self.text(name, Window::new(Utf8::new(window, encoding)), false);
+        self.text(
+            name,
+            Window::new(Utf8::new(window, encoding)),
+            Expected::Text,
+        );
     }
 
     fn tar(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {

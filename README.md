@@ -112,7 +112,9 @@ Without a label Danish numbers are never sure, because they have no check digit 
 | 24 million in tables: orders, barcodes, times, sessions and more | 0 | 0 |
 | The same 24 million in a log | 0 | 1.8 million |
 
-These sets have what we thought of. Real files have more, so look at what is found, and do not take an empty result as proof.
+In the source of Cargo, Django, Git, Nextcloud and Symfony, 460 MB, the only national numbers, bank accounts and cards that were reported as sure are in the test of a program that checks IBANs. Mail addresses in tests and phone numbers in examples are reported there too.
+
+The made up sets have what we thought of. Real files have more, so look at what is found, and do not take an empty result as proof.
 
 ## Development
 
