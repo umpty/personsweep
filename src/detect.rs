@@ -72,6 +72,117 @@ pub(crate) trait Sink {
 /// Looks for the kinds in the text, which is one line, one value or a part of
 /// it.
 pub(crate) fn scan(text: &[u8], kinds: Kinds, context: Context, sink: &mut impl Sink) {
+    if let Some((plain, places)) = unescaped(text) {
+        let mut mapped = Mapped {
+            sink,
+            places: &places,
+        };
+        scan_plain(&plain, kinds, context, &mut mapped);
+    } else {
+        scan_plain(text, kinds, context, sink);
+    }
+}
+
+/// Passes on what is found in the text without its escapes, at the places that the
+/// values have in the text with them.
+struct Mapped<'sink, S> {
+    sink: &'sink mut S,
+    places: &'sink [usize],
+}
+
+impl<S: Sink> Sink for Mapped<'_, S> {
+    fn hit(&mut self, hit: Hit) {
+        self.sink.hit(Hit {
+            start: self.places[hit.start],
+            end: self.places[hit.end],
+            ..hit
+        });
+    }
+
+    fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8], start: usize) {
+        self.sink
+            .counted(tested, passed, number, self.places[start]);
+    }
+}
+
+/// The byte that an escape of JSON, HTML or a link stands for, and how long the
+/// escape is. Only plain signs are decoded, as a plus or an at sign.
+fn escape(text: &[u8]) -> Option<(u8, usize)> {
+    let hex = |digits: &[u8]| {
+        digits
+            .iter()
+            .try_fold(0_u32, |all, digit| {
+                char::from(*digit)
+                    .to_digit(16)
+                    .map(|digit| all * 16 + digit)
+            })
+            .and_then(|value| u8::try_from(value).ok())
+    };
+    let plain = |byte: u8| (b' '..=b'~').contains(&byte).then_some(byte);
+    match text {
+        [b'\\', b'/', ..] => Some((b'/', 2)),
+        [b'\\', b'u', b'0', b'0', high, low, ..] => {
+            hex(&[*high, *low]).and_then(plain).map(|byte| (byte, 6))
+        }
+        [b'%', high, low, ..] => hex(&[*high, *low])
+            .and_then(plain)
+            .filter(|byte| *byte != b'%')
+            .map(|byte| (byte, 3)),
+        [b'&', b'#', b'x' | b'X', rest @ ..] => {
+            let digits = rest.iter().take_while(|byte| byte.is_ascii_hexdigit());
+            let count = digits.count();
+            (rest.get(count) == Some(&b';') && (1..=2).contains(&count))
+                .then(|| {
+                    hex(&rest[..count])
+                        .and_then(plain)
+                        .map(|byte| (byte, count + 4))
+                })
+                .flatten()
+        }
+        [b'&', b'#', rest @ ..] => {
+            let count = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            let value = std::str::from_utf8(&rest[..count.min(3)])
+                .ok()
+                .and_then(|digits| digits.parse::<u8>().ok());
+            (rest.get(count) == Some(&b';') && (1..=3).contains(&count))
+                .then(|| value.and_then(plain).map(|byte| (byte, count + 3)))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The text with its escapes decoded, and where each of its bytes was, with the end
+/// behind them. Nothing when there is no escape in it.
+fn unescaped(text: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
+    let mut at = memchr::memchr3(b'\\', b'&', b'%', text)?;
+    let mut is_found = false;
+    let (mut plain, mut places) = (Vec::new(), Vec::new());
+    let mut done = 0;
+    loop {
+        if let Some((byte, length)) = escape(&text[at..]) {
+            is_found = true;
+            plain.extend_from_slice(&text[done..at]);
+            places.extend(done..at);
+            plain.push(byte);
+            places.push(at);
+            at += length;
+            done = at;
+        } else {
+            at += 1;
+        }
+        match memchr::memchr3(b'\\', b'&', b'%', &text[at.min(text.len())..]) {
+            Some(next) => at += next,
+            None => break,
+        }
+    }
+    is_found.then_some(())?;
+    plain.extend_from_slice(&text[done..]);
+    places.extend(done..=text.len());
+    Some((plain, places))
+}
+
+fn scan_plain(text: &[u8], kinds: Kinds, context: Context, sink: &mut impl Sink) {
     let mut line = Line {
         text,
         kinds,
