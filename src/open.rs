@@ -455,6 +455,9 @@ impl Opener {
             None => Reader::new(window, known, kinds, context, &mut tally).read(),
         };
         let encoded = tally.encoded;
+        for what in std::mem::take(&mut tally.media) {
+            *self.report.media.entry(what).or_default() += 1;
+        }
         self.found(name, tally);
         self.report.files += 1;
         if encoded {

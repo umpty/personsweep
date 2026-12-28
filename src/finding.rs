@@ -135,6 +135,8 @@ pub(crate) struct Tally {
     hasher: RandomState,
     /// Whether the file has text in it that is encoded and was not decoded.
     pub(crate) encoded: bool,
+    /// Pictures, sound, films and fonts that were in base64 in the text.
+    pub(crate) media: Vec<&'static str>,
 }
 
 impl Tally {
@@ -266,6 +268,13 @@ impl At<'_> {
 }
 
 impl Sink for At<'_> {
+    fn encoded(&mut self, media: Option<&'static str>) {
+        match media {
+            Some(what) => self.tally.media.push(what),
+            None => self.tally.encoded = true,
+        }
+    }
+
     fn hit(&mut self, hit: Hit) {
         if hit.strength == Strength::Example {
             self.tally.examples += 1;
