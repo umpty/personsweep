@@ -1,11 +1,9 @@
 //! Reads every version of every file that a Git repository still has, without
 //! running Git or anything that the settings of the repository name.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,6 +16,7 @@ use gix_odb::HeaderExt;
 use gix_odb::store::init::Options;
 
 use crate::detect::{self, Context};
+use crate::fault::guarded;
 use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
 use crate::open::{self, Commit, Name, Report, STACK, Settings};
 
@@ -102,24 +101,6 @@ fn is_listed(pack: &Path, hash: gix_hash::Kind) -> io::Result<bool> {
         &start[..256 * 4]
     };
     Ok(is_whole && header.starts_with(b"PACK") && counts.ends_with(&header[8..]))
-}
-
-thread_local! {
-    static IS_GUARDED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether a panic on this thread is one that is caught here and told as damage.
-pub(crate) fn is_guarded() -> bool {
-    IS_GUARDED.get()
-}
-
-/// Reads a damaged repository without an end of the program: the library that
-/// reads it can stop on what no repository should have.
-fn guarded<T>(read: impl FnOnce() -> T) -> Option<T> {
-    IS_GUARDED.set(true);
-    let result = catch_unwind(AssertUnwindSafe(read));
-    IS_GUARDED.set(false);
-    result.ok()
 }
 
 struct Version {

@@ -77,7 +77,6 @@ const LABELS: &[(Kinds, &[&str])] = &[
             "mobilnummer",
             "mobiltelefon",
             "cellphone",
-            "cell",
             "gsm",
             "msisdn",
             "handy",

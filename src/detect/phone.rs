@@ -66,6 +66,17 @@ fn is_international(digits: &[u8]) -> bool {
     known && fits && !is_filler(digits.as_bytes())
 }
 
+/// Whether this is a day of this century or the last one, as in 20260501.
+fn is_day(digits: &[u8]) -> bool {
+    digits.len() == 8
+        && (digits.starts_with(b"19") || digits.starts_with(b"20"))
+        && matches!(
+            (digits[4], digits[5]),
+            (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2')
+        )
+        && matches!(digits[6], b'0'..=b'3')
+}
+
 fn is_filler(digits: &[u8]) -> bool {
     let last = digits.len().saturating_sub(6);
     digits[last..].iter().all(|digit| *digit == b'0')
@@ -115,7 +126,8 @@ impl Line<'_> {
         if !plus && digits.starts_with(b"00") {
             digits.drain(..2);
         }
-        let national = says && (8..=15).contains(&digits.len()) && !is_filler(&digits);
+        let national =
+            says && (8..=15).contains(&digits.len()) && !is_filler(&digits) && !is_day(&digits);
         if !international && !national {
             return None;
         }

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use globset::GlobSet;
 
+use crate::fault::guarded;
 use crate::finding::Reason;
 use crate::history;
 use crate::open::{self, Name, Report, STACK, Settings};
@@ -172,13 +173,19 @@ fn work(waiting: &Mutex<Receiver<Job>>, results: &Sender<(u64, Report)>, plan: C
         if is_stopped.load(Ordering::Relaxed) {
             continue;
         }
-        let report = if job.is_repository {
-            // It takes all threads itself, so one at a time.
-            let _alone = repositories.lock().unwrap_or_else(PoisonError::into_inner);
-            history::read(&job.path, settings, threads)
-        } else {
-            read(&job.path, settings)
-        };
+        let report = guarded(|| {
+            if job.is_repository {
+                // It takes all threads itself, so one at a time.
+                let _alone = repositories.lock().unwrap_or_else(PoisonError::into_inner);
+                history::read(&job.path, settings, threads)
+            } else {
+                read(&job.path, settings)
+            }
+        });
+        let report = report.unwrap_or_else(|| Report {
+            unread: vec![(Name::new(job.path.as_path()), Reason::Fault)],
+            ..Report::default()
+        });
         // Nobody listens any more, and what waits is taken away until the walk ends.
         _ = results.send((job.number, report));
     }

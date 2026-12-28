@@ -110,7 +110,7 @@ Without a label Danish numbers are never sure, because they have no check digit 
 | Numbers that belong to nobody | Reported as sure | As possible |
 |---|---|---|
 | 24 million in tables: orders, barcodes, times, sessions and more | 0 | 1 |
-| The same 24 million in a log | 0 | 1.8 million |
+| As many of the same sorts in a log | 0 | 1.8 million |
 
 In the source of Cargo, Django, Git, Nextcloud and Symfony, 460 MB, the only national numbers, bank accounts and cards that were reported as sure are in the test of a program that checks IBANs. Mail addresses in tests and phone numbers in examples are reported there too.
 

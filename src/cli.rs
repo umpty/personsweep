@@ -15,7 +15,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use self::help::{HELP, KINDS_HELP, SCAN_HELP};
 use self::output::Output;
-use crate::history;
+use crate::fault;
 use crate::kind::Kind;
 use crate::shown::masked;
 
@@ -166,7 +166,7 @@ fn complain(message: &str) {
 /// shown.
 fn keep_content_out_of_panics() {
     std::panic::set_hook(Box::new(|panic| {
-        if history::is_guarded() {
+        if fault::is_guarded() {
             return;
         }
         let place = panic
