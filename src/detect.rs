@@ -259,7 +259,19 @@ const CLASS: [u8; 256] = {
         let is_start = byte.is_ascii_digit() || byte == b'@' || byte == b'%';
         let is_joint = matches!(
             byte,
-            b' ' | b'-' | b'.' | b'/' | b'_' | b'+' | b'(' | b')' | b'&' | b'%' | 0xc2 | 0xe2
+            b' ' | b'-'
+                | b'.'
+                | b'/'
+                | b'_'
+                | b'+'
+                | b'('
+                | b')'
+                | b'&'
+                | b'%'
+                | 0xa0
+                | 0xad
+                | 0xc2
+                | 0xe2
         );
         class[byte as usize] = if is_start { START } else { 0 }
             | if byte.is_ascii_alphanumeric() {
@@ -345,6 +357,8 @@ pub(crate) fn is_time(text: &[u8]) -> bool {
 fn separator(text: &[u8]) -> usize {
     match text {
         [0xc2, 0xa0 | 0xad, ..] => 2,
+        // The same in the older encoding of Western Europe.
+        [0xa0 | 0xad, ..] => 1,
         // The first as in `850730 / 1234`.
         [b' ', b'/' | b'-', b' ', ..]
         | [0xe2, 0x80, 0x82..=0x8b | 0x90..=0x95 | 0xaf, ..]

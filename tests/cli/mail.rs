@@ -164,3 +164,85 @@ fn a_key_with_a_word_for_a_number_is_no_label() {
         assert_eq!(sure("a.log", log), Vec::<String>::new(), "{name}");
     }
 }
+
+#[test]
+fn a_line_that_says_from_does_not_end_a_mail() {
+    let csv = csv();
+    let mail = format!(
+        "Subject: x\n\nFrom Monday on we work.\n\nContent-Transfer-Encoding: base64\n\n{csv}\n"
+    );
+    assert_eq!(unread("a.eml", mail), encoded());
+    let body = "Content-Transfer-Encoding: quoted-printable\n\nFrom our side all is fine.\n\nBSN: 99990=\n0055\n";
+    assert_eq!(sure("a.eml", body), ["text | nl-bsn 1"]);
+    // A real line of a mailbox has a date with a time, behind an empty line.
+    let mailbox = "From a@example.org Mon Dec 28 10:00:00 2026\nSubject: x\n\nHallo\n\nFrom b@example.org Mon Dec 28 10:00:00 2026\nContent-Transfer-Encoding: quoted-printable\n\nBSN: 99990=\n0055\n";
+    assert_eq!(sure("a.mbox", mailbox), ["text | nl-bsn 1"]);
+}
+
+#[test]
+fn a_mail_is_known_wherever_its_headers_stand() {
+    let csv = csv();
+    let part = format!("Content-Type: text/csv\nContent-Transfer-Encoding: base64\n\n{csv}\n");
+    // After an empty line, behind another mail without a line of a mailbox, and
+    // inside a part that says it is text.
+    assert_eq!(unread("a.eml", format!("\n{part}")), encoded());
+    assert_eq!(
+        unread(
+            "b.mbox",
+            format!("Subject: a\n\nHello\n\nSubject: b\n{part}")
+        ),
+        encoded()
+    );
+    let attached = format!(
+        "Content-Type: multipart/mixed; boundary=XX\n\n--XX\nContent-Type: text/plain\n\nSubject: inner\n{part}\n--XX--\n"
+    );
+    assert_eq!(unread("c.eml", attached), encoded());
+    for kind in [
+        "multipart/mixed; boundary = \"b1\"",
+        "multipart/mixed; boundary*0=\"b1\"",
+    ] {
+        let mail = format!(
+            "Content-Type: {kind}\n\n--b1\nContent-Transfer-Encoding: quoted-printable\n\nHello,\n\nBSN: 99990=\n0055\n--b1--\n"
+        );
+        assert_eq!(sure("d.eml", mail), ["text | nl-bsn 1"], "{kind}");
+    }
+    // What the encoding says is not known is named as well.
+    let unknown = "Content-Transfer-Encoding: x-uuencode\n\nbegin 644 a.csv\n";
+    assert_eq!(unread("e.eml", unknown), encoded());
+    let comment =
+        format!("Content-Type: text/csv\nContent-Transfer-Encoding: base64 (as said)\n\n{csv}\n");
+    assert_eq!(unread("f.eml", comment), encoded());
+}
+
+#[test]
+fn a_wrapped_value_of_ldif_is_named() {
+    let value = "YWRhLmtlc3RyZWxAbWFkZS11cC1tYWlsLmV1".repeat(2);
+    let wrapped = format!(
+        "dn: cn=Zork,dc=example,dc=org\ndescription:: {}\n {}\n",
+        &value[..70],
+        &value[70..]
+    );
+    assert_eq!(unread("a.ldif", wrapped), encoded());
+}
+
+#[test]
+fn a_hard_space_of_the_older_encoding_is_a_separator() {
+    let iban = b"IBAN: NL73\xa0TEST\xa00000\xa00001\xa023\n";
+    assert_eq!(sure("a.txt", iban), ["text | iban 1"]);
+    let mail = "Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: quoted-printable\n\nIBAN: NL73=A0TEST=A00000=A00001=A023\n";
+    assert_eq!(sure("a.eml", mail), ["text | iban 1"]);
+}
+
+#[test]
+fn parts_inside_parts_have_a_depth_that_is_read() {
+    let mut mail = String::new();
+    for at in 0..3000 {
+        mail.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=b{at}\n\n--b{at}\n"
+        ));
+    }
+    mail.push_str("Subject: x\n\nHello\n");
+    let (code, reasons) = unread("a.eml", mail);
+    assert_eq!(code, Some(3));
+    assert_eq!(reasons, ["too_deep"]);
+}

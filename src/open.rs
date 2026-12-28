@@ -454,7 +454,7 @@ impl Opener {
             Some(Document::Text) => text::read_document(window, scope),
             None => Reader::new(window, known, kinds, context, &mut tally).read(),
         };
-        let encoded = tally.encoded;
+        let (encoded, deep) = (tally.encoded, tally.deep);
         for what in std::mem::take(&mut tally.media) {
             *self.report.media.entry(what).or_default() += 1;
         }
@@ -462,6 +462,9 @@ impl Opener {
         self.report.files += 1;
         if encoded {
             self.unread(name, Reason::Encoded);
+        }
+        if deep {
+            self.unread(name, Reason::TooDeep);
         }
         match result {
             Err(error) => self.failed(name, &error),

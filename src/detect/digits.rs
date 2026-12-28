@@ -257,6 +257,8 @@ const WIDE: u8 = 0x80;
 /// The same byte for all the separators that look alike.
 fn kind_of_sign(separator: &[u8]) -> u8 {
     match separator {
+        [0xa0] => b' ',
+        [0xad] => b'-',
         [sign] => *sign,
         [b' ', sign, b' '] => sign | WIDE,
         [0xe2, ..] => b'-',

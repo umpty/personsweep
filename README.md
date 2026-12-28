@@ -83,7 +83,7 @@ What is not read is named: PDF, databases as files, 7z, RAR, everything that is 
 ### What it does not see
 
 - What is in pictures, sound, films, fonts and programs, or behind their end. They are only counted.
-- Content in base64 that has a mark: a part of a mail, a `data:` address anywhere in the text or in a cell, a value in LDIF after its `dn`. It is not decoded, and the file is named as not read, so the exit code is 3 when nothing else was found. Pictures, sound, films and fonts in base64 are counted, as loose ones are. A PDF in base64 is named.
+- Content in base64 that has a mark: a part of a mail, a `data:` address anywhere in the text or in a cell, a value in LDIF after its `dn`. It is not decoded, and the file is named as not read, so the exit code is 3 when nothing else was found. Pictures, sound, films and fonts in base64 are counted, as loose ones are. A PDF in base64 is named. So is a part of a mail in any encoding that is not known, such as uuencode, and a block that starts with `begin 644`.
 - Base64 without a mark, as in `{"content":"aWQ7..."}`, and the words of a mail header that are written as `=?utf-8?B?...?=`. They are neither read nor named.
 - A value that is encoded twice, as `%252B`.
 - A part that is not text and is shorter than about a hundred bytes, between text. It is read as loose text and not told.

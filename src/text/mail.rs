@@ -26,7 +26,13 @@ pub(super) enum Effect {
     Encoded,
     /// The body that starts here is a picture, sound, film or font in base64.
     Media(&'static str),
+    /// Parts inside parts go deeper than is read.
+    Deep,
 }
+
+/// The most parts that are open inside each other, and the longest header.
+const MOST_BOUNDARIES: usize = 64;
+const LONGEST_HEADER: usize = 1 << 20;
 
 /// Where the reading of a mail is.
 #[derive(Default)]
@@ -39,6 +45,8 @@ pub(super) struct Mime {
     boundaries: Vec<Vec<u8>>,
     body: Option<Body>,
     has_dn: bool,
+    /// Whether the line before was empty.
+    was_blank: bool,
 }
 
 fn value<'line>(line: &'line [u8], name: &[u8]) -> Option<&'line [u8]> {
@@ -76,26 +84,55 @@ impl Mime {
         Self {
             head: Some(Head::default()),
             body: Some(Body::Plain),
+            was_blank: true,
             ..Self::default()
         }
     }
 
     pub(super) fn line(&mut self, line: &[u8]) -> Effect {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.starts_with(b"From ") {
+        let was_blank = std::mem::replace(&mut self.was_blank, line.is_empty());
+        if was_blank && is_mailbox_line(line) {
             // The next mail of a mailbox.
             *self = Self {
                 has_dn: self.has_dn,
+                was_blank: false,
                 ..Self::new()
             };
             return Effect::Nothing;
         }
         if self.head.is_some() {
-            self.header(line)
-        } else {
-            self.in_body(line);
-            Effect::Nothing
+            return self.header(line);
         }
+        // A header that stands where a body is expected is read as a header too:
+        // a mail after an empty line, a mail inside a part that says it is text.
+        if let Some(effect) = self.stray(line) {
+            return effect;
+        }
+        self.in_body(line);
+        Effect::Nothing
+    }
+
+    fn stray(&mut self, line: &[u8]) -> Option<Effect> {
+        if let Some(how) = value(line, b"content-transfer-encoding:") {
+            let mut head = Head::default();
+            apply_encoding(&mut head, how);
+            let is_encoded = head.is_base64;
+            self.head = Some(head);
+            self.body = Some(Body::Plain);
+            return Some(if is_encoded {
+                Effect::Encoded
+            } else {
+                Effect::Nothing
+            });
+        }
+        if value(line, b"content-type:").is_some() {
+            self.head = Some(Head::default());
+            self.body = Some(Body::Plain);
+            self.pending = line.to_vec();
+            return Some(Effect::Nothing);
+        }
+        is_uuencoded(line).then_some(Effect::Encoded)
     }
 
     fn in_body(&mut self, line: &[u8]) {
@@ -118,8 +155,20 @@ impl Mime {
         }
     }
 
+    /// At the end of the file: a header that says base64 and did not end.
+    pub(super) fn finish(&mut self) -> Effect {
+        self.take_pending();
+        match self.head.take() {
+            Some(head) if head.is_base64 => {
+                media(&head.kind).map_or(Effect::Encoded, Effect::Media)
+            }
+            _ => Effect::Nothing,
+        }
+    }
+
     fn header(&mut self, line: &[u8]) -> Effect {
-        if line.is_empty() {
+        // A line with only a space ends it as well, as most programs read it.
+        if line.trim_ascii().is_empty() {
             self.take_pending();
             let head = self.head.take().unwrap_or_default();
             self.body = Some(if head.is_quoted {
@@ -128,6 +177,9 @@ impl Mime {
                 Body::Plain
             });
             if let Some(boundary) = head.boundary {
+                if self.boundaries.len() >= MOST_BOUNDARIES {
+                    return Effect::Deep;
+                }
                 self.boundaries.push(boundary);
                 self.body = Some(Body::Plain);
             }
@@ -139,8 +191,10 @@ impl Mime {
                 return media(&head.kind).map_or(Effect::Encoded, Effect::Media);
             }
         } else if matches!(line.first(), Some(b' ' | b'\t')) {
-            self.pending.push(b' ');
-            self.pending.extend_from_slice(line.trim_ascii());
+            if self.pending.len() < LONGEST_HEADER {
+                self.pending.push(b' ');
+                self.pending.extend_from_slice(line.trim_ascii());
+            }
         } else {
             self.take_pending();
             self.pending.extend_from_slice(line);
@@ -163,9 +217,7 @@ impl Mime {
             head.kind = kind[..end].trim_ascii().to_vec();
             head.boundary = boundary(&line);
         } else if let Some(how) = value(&line, b"content-transfer-encoding:") {
-            let how = how.trim_ascii().to_ascii_lowercase();
-            head.is_base64 = how == b"base64";
-            head.is_quoted = how == b"quoted-printable";
+            apply_encoding(head, how);
         }
     }
 
@@ -185,18 +237,23 @@ impl Mime {
         self.has_dn
             && name > 0
             && value.len() >= 8
-            && value.len() % 4 == 0
             && value
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
     }
 }
 
-/// The boundary that a content type names.
+/// The boundary that a content type names, also written with spaces round the
+/// sign or as the first piece of a value in parts.
 fn boundary(line: &[u8]) -> Option<Vec<u8>> {
     let lower = line.to_ascii_lowercase();
-    let at = memchr::memmem::find(&lower, b"boundary=")? + 9;
+    let at = memchr::memmem::find(&lower, b"boundary")? + 8;
     let rest = &line[at..];
+    let skip = rest
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit() || matches!(byte, b'*' | b' ' | b'\t'))
+        .count();
+    let rest = rest[skip..].strip_prefix(b"=")?.trim_ascii_start();
     let value = match rest.first()? {
         b'"' => rest[1..].split(|byte| *byte == b'"').next()?,
         _ => rest
@@ -231,4 +288,54 @@ pub(super) fn quoted(line: &[u8]) -> (Vec<u8>, bool) {
         }
     }
     (decoded, goes_on)
+}
+
+/// What the value of `Content-Transfer-Encoding` says. What is not known is
+/// named, as base64 is.
+fn apply_encoding(head: &mut Head, how: &[u8]) {
+    let how = how.to_ascii_lowercase();
+    let word = how
+        .trim_ascii()
+        .split(|byte| byte.is_ascii_whitespace() || *byte == b'(' || *byte == b';')
+        .next()
+        .unwrap_or_default();
+    head.is_quoted = word == b"quoted-printable";
+    head.is_base64 = !matches!(
+        word,
+        b"" | b"7bit" | b"8bit" | b"binary" | b"quoted-printable"
+    );
+}
+
+/// A line of a mailbox that starts a mail: `From`, a sender and a date with a time.
+fn is_mailbox_line(line: &[u8]) -> bool {
+    line.starts_with(b"From ")
+        && line.windows(8).any(|part| {
+            part[2] == b':'
+                && part[5] == b':'
+                && [0, 1, 3, 4, 6, 7]
+                    .iter()
+                    .all(|at| part[*at].is_ascii_digit())
+        })
+}
+
+/// The first line of a block that was written with uuencode.
+fn is_uuencoded(line: &[u8]) -> bool {
+    let Some(rest) = line.strip_prefix(b"begin ") else {
+        return false;
+    };
+    let mode = rest
+        .iter()
+        .take_while(|byte| (b'0'..=b'7').contains(byte))
+        .count();
+    (3..=4).contains(&mode) && rest.get(mode) == Some(&b' ') && rest.len() > mode + 1
+}
+
+/// Whether a line of the start is a header of a mail. A file that has one is read
+/// by line, as mail, and never as a table.
+pub(super) fn has_headers(sample: &[u8]) -> bool {
+    sample.split(|byte| *byte == b'\n').any(|line| {
+        value(line, b"content-transfer-encoding:").is_some()
+            || value(line, b"content-type:").is_some()
+            || value(line, b"mime-version:").is_some()
+    })
 }
