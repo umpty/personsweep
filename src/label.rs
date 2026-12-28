@@ -309,7 +309,6 @@ const LABELS: &[(Kinds, &[&str])] = &[
             "ssn",
             "nationalid",
             "nationalidnumber",
-            "nationalnumber",
             "nationalidentifier",
             "nationalidentitynumber",
             "identitynumber",
@@ -506,8 +505,10 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
                 return Label::Is(found);
             }
         }
-        if word.is_other {
-            if from == 0 && words.joined(from, 1) != b"id" {
+        // `id` is how many tables name the key, and the key can be a number of a person.
+        let is_key = matches!(words.joined(from, 1), b"id" | b"ids");
+        if word.is_other && !is_key {
+            if from == 0 {
                 return Label::Other;
             }
             met_other = true;

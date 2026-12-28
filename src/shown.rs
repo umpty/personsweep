@@ -102,7 +102,12 @@ fn inside_words(text: &[u8]) -> Vec<(usize, usize)> {
         let mut add = |length: usize, kind: Kind, widest: usize| {
             if let Some(value) = rest.get(..length) {
                 let (from, to) = (places[start], places[start + length - 1] + 1);
-                let is_word = kind == Kind::Iban || !text[from..to].contains(&b' ');
+                // Spaces join the parts of a number, and not the letters of sentences.
+                let digits = text[from..to]
+                    .iter()
+                    .filter(|byte| byte.is_ascii_digit())
+                    .count();
+                let is_word = kind == Kind::Iban || !text[from..to].contains(&b' ') || digits >= 3;
                 if to - from <= widest && is_word && passes(kind, value) {
                     spots.push((from, to));
                 }
@@ -121,6 +126,8 @@ fn inside_words(text: &[u8]) -> Vec<(usize, usize)> {
             (Kind::IePps, 9),
             (Kind::IePps, 8),
             (Kind::FrNir, 15),
+            (Kind::FiHetu, 11),
+            (Kind::SePnr, 12),
         ] {
             add(length, kind, length + 4);
         }
@@ -266,7 +273,9 @@ mod tests {
                 "backup-ada.kestrel@made-up-mail.eu-2026/a",
                 "******-***.*******@****-**-****.**-****/a",
             ),
-            ("'+31612345678' is not in", "'+***********' is not in"),
+            // In a name, too much is better than too little: these digits and the letter
+            // behind them are a number of Ireland that is written with a space.
+            ("'+31612345678' is not in", "'+***********' *s not in"),
             ("ada@localhost", "***@*********"),
             ("xRSSMRA85T10A562Sx", "x****************x"),
             ("999 90/00.55", "*** **/**.**"),
@@ -275,6 +284,13 @@ mod tests {
             ("20261228103000.log", "20261228103000.log"),
             ("react@18.2.0/index.js", "react@18.2.0/index.js"),
             ("@types/node", "@types/node"),
+            ("klant010100A013V", "klant***********"),
+            ("klant311299Y1236", "klant***********"),
+            ("no010100A013V.txt", "no***********.txt"),
+            ("klantKST DAA 80A01 H501A", "klant*** *** ***** *****"),
+            ("klantX 1234567 L", "klant* ******* *"),
+            ("klant1234567 T", "klant******* *"),
+            ("klant200112121231", "klant************"),
         ] {
             assert_eq!(shown(name.as_bytes()), expected);
         }
