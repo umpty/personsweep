@@ -174,3 +174,36 @@ fn a_blob_that_is_no_text_is_told() {
         assert_eq!(place.run(&["scan", "a.sql"]).code, Some(code));
     }
 }
+
+/// `pg_dump --data-only` starts with the rows of a table, and has no definition.
+#[test]
+fn a_dump_that_starts_with_rows_is_read_by_statement() {
+    let mut copy =
+        String::from("--\n-- PostgreSQL database dump\n--\n\nSET client_encoding = 'UTF8';\n\n");
+    copy.push_str("COPY public.orders (id, customer, number) FROM stdin;\n");
+    copy.extend((0..80).map(|number| format!("{number}\t{number}\t{}\n", 300_000_001 + number)));
+    copy.push_str("\\.\n\nCOPY public.klant (id, bsn, mail) FROM stdin;\n");
+    copy.push_str("1\t999900055\tada.kestrel@made-up-mail.eu\n2\t999900018\tzork.quibble@made-up-mail.eu\n\\.\n");
+    assert_eq!(
+        sure("data.sql", copy),
+        [
+            "table klant, column bsn | nl-bsn 2",
+            "table klant, column mail | email 2"
+        ]
+    );
+}
+
+/// A line of a program that has a word for phones in it is no name of a column.
+#[test]
+fn code_next_to_a_value_is_no_label() {
+    let line = "E:\"Opera Mobile\",F:{A:1287100800,B:1300752e3}\n";
+    assert_eq!(sure("browsers.mjs", line.repeat(6)), Vec::<String>::new());
+}
+
+/// A table on a slide, as a presentation has it.
+#[test]
+fn a_table_on_a_slide_is_read_by_column() {
+    let archives = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/archives");
+    let content = std::fs::read(archives.join("slide.pptx")).expect("the file is read");
+    assert_eq!(sure("slide.pptx", content), ["column 2 (BSN) | nl-bsn 3"]);
+}

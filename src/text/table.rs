@@ -132,7 +132,14 @@ fn is_border(row: &Row) -> bool {
 /// The label of a value that is nothing but a label.
 pub(super) fn exact_label(value: &[u8]) -> Label {
     let is_short = value.len() <= LONGEST_NAME && !value.is_empty();
-    if !is_short || value.iter().any(u8::is_ascii_digit) || value.contains(&b'@') {
+    // A name is words, and a colon behind them. Code has more signs.
+    let is_code = |byte: &u8| b"{}[]()<>\"'`=;:\\/".contains(byte);
+    let body = value.strip_suffix(b":").unwrap_or(value);
+    if !is_short
+        || value.iter().any(u8::is_ascii_digit)
+        || value.contains(&b'@')
+        || body.iter().any(is_code)
+    {
         return Label::None;
     }
     match label::of_name(value) {

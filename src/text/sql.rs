@@ -71,6 +71,24 @@ impl Dump {
     }
 }
 
+/// Whether a line of the start has a statement that a dump has. Rows with tabs
+/// between the values stand there as a table, and must be read as the dump says.
+pub(super) fn has_statements(sample: &[u8]) -> bool {
+    const STARTS: [&[u8]; 3] = [b"INSERT INTO ", b"REPLACE INTO ", b"CREATE TABLE "];
+    sample.split(|byte| *byte == b'\n').any(|line| {
+        let line = line.trim_ascii_start();
+        let starts = |word: &[u8]| {
+            line.get(..word.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(word))
+        };
+        STARTS.iter().any(|word| starts(word))
+            || starts(b"COPY ")
+                && line
+                    .windows(b"FROM stdin".len())
+                    .any(|part| part.eq_ignore_ascii_case(b"FROM stdin"))
+    })
+}
+
 /// What a line outside of a string says about the backslash.
 fn escapes(line: &[u8]) -> Option<bool> {
     let has = |name: &[u8]| memchr::memmem::find(line, name).is_some();
