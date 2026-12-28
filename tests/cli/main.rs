@@ -5,6 +5,7 @@ mod archives;
 mod history;
 mod hostile;
 mod leaks;
+mod mail;
 mod names;
 mod notations;
 mod result;

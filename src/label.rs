@@ -316,9 +316,7 @@ const LABELS: &[(Kinds, &[&str])] = &[
             "socialsecurity",
             "socialsecuritynumber",
             "socialsecurityno",
-            "personalid",
             "personalcode",
-            "taxid",
             "taxnumber",
             "taxidnumber",
             "tin",
@@ -327,7 +325,6 @@ const LABELS: &[(Kinds, &[&str])] = &[
             "citizenid",
             "idnumber",
             "idcode",
-            "personid",
             "personalidentificationnumber",
             "insurancenumber",
             "governmentid",
@@ -479,6 +476,7 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
     let words = Words::before(text, at);
     let mut skipped = 0;
     let (mut met_other, mut names_somebody) = (false, false);
+    let mut after_key = false;
     for from in 0..words.count {
         if skipped > MOST_SKIPPED {
             break;
@@ -488,6 +486,10 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
             .copied()
             .unwrap_or_default();
         let found = words.meaning(from);
+        // `bsn_id` names the key of a row, and not a number of a person.
+        if !found.is_empty() && after_key {
+            return Label::None;
+        }
         if !found.is_empty() {
             let strict = Kinds::only(Kind::Phone).with(Kind::Card);
             let found = if skipped > 0 {
@@ -507,6 +509,7 @@ pub(crate) fn before(text: &[u8], at: usize) -> Label {
         }
         // `id` is how many tables name the key, and the key can be a number of a person.
         let is_key = matches!(words.joined(from, 1), b"id" | b"ids");
+        after_key = is_key;
         if word.is_other && !is_key {
             if from == 0 {
                 return Label::Other;
@@ -695,7 +698,7 @@ mod tests {
             "Num\u{e9}ro de s\u{e9}curit\u{e9} sociale : ",
             Kind::FrNir
         ));
-        assert!(says("ssn=", Kind::SePnr) && says("tax_id: ", Kind::DeIdnr));
+        assert!(says("ssn=", Kind::SePnr) && says("steuer_id: ", Kind::DeIdnr));
         assert!(says("e-mail: ", Kind::Email) && says("telefoonNr=", Kind::Phone));
     }
 

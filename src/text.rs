@@ -13,6 +13,7 @@ use std::sync::Arc;
 use self::characters::Characters;
 pub(crate) use self::characters::is_text;
 use self::columns::Layout;
+pub(crate) use self::mail::media as media_of;
 use self::mail::{Effect, Mime};
 pub(crate) use self::markup::{Document, Scope, Strings, is_workbook, read_document, read_sheet};
 use self::sql::Dump;
@@ -21,7 +22,7 @@ use crate::detect::{self, Context};
 use crate::finding::{Place, Position, Slot, Tally};
 use crate::kind::Kinds;
 use crate::label::{self, Label};
-use crate::window::Window;
+use crate::window::{LONGEST_LINE, Window};
 
 /// How much of the start tells whether a file has columns.
 const SAMPLE: usize = 64 << 10;
@@ -45,6 +46,7 @@ pub(crate) struct Reader<'tally, R> {
     /// What stands before the line that goes on, and where it started.
     held: Vec<u8>,
     held_at: Option<Position>,
+    held_differs: bool,
 }
 
 impl<'tally, R: Read> Reader<'tally, R> {
@@ -66,9 +68,10 @@ impl<'tally, R: Read> Reader<'tally, R> {
             row: 0,
             foreign: 0,
             above: Vec::new(),
-            mime: Mime::default(),
+            mime: Mime::new(),
             held: Vec::new(),
             held_at: None,
+            held_differs: false,
         }
     }
 
@@ -107,43 +110,21 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 }
             }
             let text = self.window.text(&piece);
-            let mut position = Position {
+            let position = Position {
                 line: self.line,
                 row: self.row,
                 character: self.character,
             };
             if self.character == 0 && piece.is_last {
-                if mail::is_header(text) {
-                    let text = text.to_vec();
-                    if matches!(self.mime.line(&text), Effect::Encoded) {
-                        self.tally.encoded = true;
-                    }
+                match self.mime.line(text) {
+                    Effect::Nothing => {}
+                    Effect::Encoded => self.tally.encoded = true,
+                    Effect::Media(what) => self.tally.media.push(what),
                 }
-                if mail::has_encoded(text) {
+                if self.mime.is_ldif_value(text) {
                     self.tally.encoded = true;
                 }
             }
-            let mut joined = None;
-            if self.mime.in_quoted && piece.is_last {
-                let (decoded, goes_on) = mail::quoted(text);
-                position = *self.held_at.get_or_insert(position);
-                self.held.extend(decoded);
-                if goes_on {
-                    self.held_at = Some(position);
-                } else {
-                    self.held_at = None;
-                    joined = Some(std::mem::take(&mut self.held));
-                }
-            } else if !self.held.is_empty() {
-                joined = Some(std::mem::take(&mut self.held));
-                self.held_at = None;
-            }
-            let text = self.window.text(&piece);
-            let text = match &joined {
-                Some(joined) => joined.as_slice(),
-                None if self.mime.in_quoted && piece.is_last => &[],
-                None => text,
-            };
             let context = below(&mut self.above, self.context, text);
             detect::scan(
                 text,
@@ -151,6 +132,10 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 context,
                 &mut self.tally.at(&Place::Text, &slot, position),
             );
+            // What is quoted-printable is read once more as it reads, and joined where
+            // a line goes on. The line as it stands was read above.
+            let quoted = (piece.is_last && self.mime.in_quoted())
+                .then(|| (mail::quoted(text), text.to_vec()));
             let starts_table = [&b"CREATE TABLE"[..], b"CREATE UNLOGGED", b"CREATE TEMP"];
             let starts_table = starts_table.iter().any(|words| start.starts_with(words));
             dump.notice(text, starts_table && self.character == 0, piece.is_last);
@@ -162,8 +147,38 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 self.character += text.len() as u64;
             }
             self.window.finish(&piece);
+            if let Some(((decoded, goes_on), original)) = quoted {
+                if self.held.is_empty() {
+                    self.held_at = Some(position);
+                }
+                self.held_differs |= goes_on
+                    || !self.held.is_empty()
+                    || decoded != original.strip_suffix(b"\r").unwrap_or(&original);
+                self.held.extend(decoded);
+                if !goes_on || self.held.len() > LONGEST_LINE {
+                    self.read_held(&slot);
+                }
+            } else if !self.held.is_empty() {
+                self.read_held(&slot);
+            }
         }
+        self.read_held(&slot);
         Ok(())
+    }
+
+    /// Reads the joined lines of a part that is quoted-printable.
+    fn read_held(&mut self, slot: &Slot) {
+        let held = std::mem::take(&mut self.held);
+        let differs = std::mem::take(&mut self.held_differs);
+        if let (true, Some(position)) = (differs, self.held_at.take()) {
+            detect::scan(
+                &held,
+                self.kinds,
+                self.context,
+                &mut self.tally.at(&Place::Text, slot, position),
+            );
+        }
+        self.held_at = None;
     }
 
     /// Looks at one line that does not come from the file as it is.

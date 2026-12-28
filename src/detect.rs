@@ -67,11 +67,18 @@ pub(crate) trait Sink {
     /// A number that has the length of these kinds, without separators or a
     /// label. How many of them pass the check tells what a column is.
     fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8], start: usize);
+
+    /// Content in base64 was found, which is not decoded: a picture, sound, film or
+    /// font that is named, or something else when nothing is named.
+    fn encoded(&mut self, _media: Option<&'static str>) {}
 }
 
 /// Looks for the kinds in the text, which is one line, one value or a part of
 /// it.
 pub(crate) fn scan(text: &[u8], kinds: Kinds, context: Context, sink: &mut impl Sink) {
+    if !context.is_name {
+        data_addresses(text, sink);
+    }
     if let Some((plain, places)) = unescaped(text) {
         let mut mapped = Mapped {
             sink,
@@ -102,6 +109,36 @@ impl<S: Sink> Sink for Mapped<'_, S> {
     fn counted(&mut self, tested: Kinds, passed: Kinds, number: &[u8], start: usize) {
         self.sink
             .counted(tested, passed, number, self.places[start]);
+    }
+
+    fn encoded(&mut self, media: Option<&'static str>) {
+        self.sink.encoded(media);
+    }
+}
+
+/// Tells the sink about every `data:` address with content in base64.
+fn data_addresses(text: &[u8], sink: &mut impl Sink) {
+    const MARK: &[u8] = b";base64,";
+    let mut from = 0;
+    while let Some(found) = memchr::memmem::find(&text[from..], MARK) {
+        let at = from + found;
+        let after = &text[at + MARK.len()..];
+        from = at + MARK.len();
+        let content = after
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || b"+/=-_".contains(byte))
+            .count();
+        if content < 16 {
+            continue;
+        }
+        let before = &text[..at];
+        let start = memchr::memmem::rfind(before, b"data:").map_or(at, |data| data + 5);
+        let kind = &before[start..];
+        sink.encoded(if kind.len() < 80 {
+            crate::text::media_of(kind)
+        } else {
+            None
+        });
     }
 }
 
