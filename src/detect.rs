@@ -12,6 +12,9 @@ use crate::label::{self, Label};
 /// encoded data.
 const LONGEST_WORD: usize = 40;
 
+/// The shortest value in one word.
+const SHORTEST: usize = 8;
+
 /// How certain a value is on its own. A whole column can say more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Strength {
@@ -73,23 +76,19 @@ pub(crate) fn scan(text: &[u8], kinds: Kinds, context: Context, sink: &mut impl 
         text,
         kinds,
         context,
-        names_phone: None,
         has_time: None,
     };
     let mut at = 0;
-    while let Some(found) = text[at..].iter().position(|byte| is_start(*byte)) {
+    while let Some(found) = text[at..]
+        .iter()
+        .position(|byte| CLASS[usize::from(*byte)] & START != 0)
+    {
         let start = at + found;
         at = match text[start] {
             b'@' => line.email(start, 1, sink),
-            b'%' if text[start..].starts_with(b"%40") => line.email(start, 3, sink),
+            b'%' if matches!(text[start..], [_, b'4', b'0', ..]) => line.email(start, 3, sink),
             // One byte that is encoded for an address.
-            b'%' if text[start + 1..]
-                .iter()
-                .take(2)
-                .filter(|byte| byte.is_ascii_hexdigit())
-                .count()
-                == 2 =>
-            {
+            b'%' if matches!(&text[start..], [_, high, low, ..] if high.is_ascii_hexdigit() && low.is_ascii_hexdigit()) => {
                 start + 3
             }
             b'%' => start + 1,
@@ -99,15 +98,43 @@ pub(crate) fn scan(text: &[u8], kinds: Kinds, context: Context, sink: &mut impl 
     }
 }
 
-fn is_start(byte: u8) -> bool {
-    byte.is_ascii_digit() || byte == b'@' || byte == b'%'
+const START: u8 = 1;
+const WORD: u8 = 2;
+const JOINT: u8 = 4;
+
+/// What each byte can be: the start of something to look at, a part of a word, or
+/// what joins the parts of a number.
+const CLASS: [u8; 256] = {
+    let mut class = [0; 256];
+    let mut byte = 0_u8;
+    loop {
+        let is_start = byte.is_ascii_digit() || byte == b'@' || byte == b'%';
+        let is_joint = matches!(
+            byte,
+            b' ' | b'-' | b'.' | b'/' | b'_' | b'+' | b'(' | b')' | b'&' | b'%' | 0xc2 | 0xe2
+        );
+        class[byte as usize] = if is_start { START } else { 0 }
+            | if byte.is_ascii_alphanumeric() {
+                WORD
+            } else {
+                0
+            }
+            | if is_joint { JOINT } else { 0 };
+        if byte == u8::MAX {
+            break class;
+        }
+        byte += 1;
+    }
+};
+
+fn is_word(byte: u8) -> bool {
+    CLASS[usize::from(byte)] & WORD != 0
 }
 
 struct Line<'text> {
     text: &'text [u8],
     kinds: Kinds,
     context: Context,
-    names_phone: Option<bool>,
     has_time: Option<bool>,
 }
 
@@ -116,15 +143,22 @@ impl Line<'_> {
     /// `from` is where the last one ended.
     fn word(&mut self, digit: usize, from: usize, sink: &mut impl Sink) -> usize {
         let text = self.text;
-        let start = text[from..digit]
+        let before = text[from..digit]
             .iter()
-            .rposition(|byte| !byte.is_ascii_alphanumeric())
-            .map_or(from, |before| from + before + 1);
-        let end = text[digit..]
-            .iter()
-            .position(|byte| !byte.is_ascii_alphanumeric())
-            .map_or(text.len(), |length| digit + length);
-        if end - start > LONGEST_WORD {
+            .rev()
+            .take_while(|byte| is_word(**byte));
+        let start = digit - before.count();
+        let end = digit
+            + text[digit..]
+                .iter()
+                .take_while(|byte| is_word(**byte))
+                .count();
+        // Most words are short and stand alone, and nothing is that short.
+        let is_joined = text
+            .get(end)
+            .is_some_and(|byte| CLASS[usize::from(*byte)] & JOINT != 0);
+        let has_plus = matches!(text[..digit].last(), Some(b'+' | b'B' | b'b'));
+        if end - start > LONGEST_WORD || end - start < SHORTEST && !is_joined && !has_plus {
             return end;
         }
         self.phone(start, digit, sink)

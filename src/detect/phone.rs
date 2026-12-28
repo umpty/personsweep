@@ -84,18 +84,18 @@ impl Line<'_> {
         }
         // `%2B` is a plus in an address, and its last letter belongs to the word.
         let before = &self.text[..digit];
-        let encoded = before.ends_with(b"%2B") || before.ends_with(b"%2b");
-        let plus = before.ends_with(b"+") || encoded;
+        let encoded = matches!(before, [.., b'%', b'2', b'B' | b'b']);
+        let plus = encoded || matches!(before, [.., b'+']);
         if start != digit && !encoded {
             return None;
         }
         let begin = digit - if encoded { 3 } else { usize::from(plus) };
-        let begin = if self.text[..begin].ends_with(b"(") {
+        let begin = if matches!(self.text[..begin], [.., b'(']) {
             begin - 1
         } else {
             begin
         };
-        let may_be_one = plus || self.has_enough(digit) && self.may_be_named();
+        let may_be_one = plus || self.has_enough(digit) && self.may_be_named(digit);
         if !may_be_one {
             return None;
         }
@@ -145,14 +145,11 @@ impl Line<'_> {
         near.filter(|byte| byte.is_ascii_digit()).nth(7).is_some()
     }
 
-    /// Whether anything here says that a number is one of a phone. Nearly all
-    /// lines are done with this one look.
-    fn may_be_named(&mut self) -> bool {
-        if self.context.label.says(Kind::Phone) {
-            return true;
-        }
-        let text = self.text;
-        *self.names_phone.get_or_insert_with(|| WORDS.is_match(text))
+    /// Whether anything near says that a number is one of a phone. Nearly all
+    /// numbers are done with this one look.
+    fn may_be_named(&self, digit: usize) -> bool {
+        let near = digit.saturating_sub(label::REACH)..self.text.len().min(digit + label::REACH);
+        self.context.label.says(Kind::Phone) || WORDS.is_match(&self.text[near])
     }
 
     /// The digits from here on, with the signs that people write between them,

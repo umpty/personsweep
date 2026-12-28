@@ -19,7 +19,7 @@ use gix_odb::store::init::Options;
 
 use crate::detect::{self, Context};
 use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
-use crate::open::{self, Commit, Name, Report, Settings};
+use crate::open::{self, Commit, Name, Report, STACK, Settings};
 
 /// The largest version of a file that is read. All of it has to be in memory.
 const LARGEST: u64 = 1 << 30;
@@ -44,7 +44,7 @@ pub(crate) fn is_working_tree(path: &Path) -> bool {
 /// repeats names of files and authors.
 pub(crate) fn is_covered(name: &Path) -> bool {
     let name = name.to_string_lossy();
-    matches!(&*name, "objects" | "logs" | "index") || name.starts_with("sharedindex.")
+    matches!(&*name, "objects" | "logs" | "index" | "reftable") || name.starts_with("sharedindex.")
 }
 
 /// How many packs are there without an index that has all of their objects. The
@@ -142,10 +142,13 @@ struct Versions {
 
 /// Reads all versions of all files, and the messages of commits and tags.
 pub(crate) fn read(repository: &Path, settings: Settings, threads: usize) -> Report {
-    let shown = repository
-        .parent()
-        .filter(|_| repository.file_name().is_some_and(|name| name == ".git"));
-    let file: Arc<Path> = Arc::from(shown.unwrap_or(repository));
+    let is_inside = repository.file_name().is_some_and(|name| name == ".git");
+    let file = match repository.parent().filter(|_| is_inside) {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => repository,
+    };
+    let file: Arc<Path> = Arc::from(file);
     let mut report = Report::default();
     let result = guarded(|| read_all(repository, &file, settings, threads, &mut report));
     let reason = match result {
@@ -188,7 +191,11 @@ fn read_all(
     let found = thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             let (store, waiting, results) = (store.clone(), &waiting, results.clone());
-            scope.spawn(move || work(store, waiting, &results, settings));
+            let worker = move || work(store, waiting, &results, settings);
+            let started = thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(scope, worker);
+            started.expect("the system gives a thread");
         }
         drop(results);
         let collector = scope.spawn(move || collect(&reports));

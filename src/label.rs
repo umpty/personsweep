@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use crate::kind::{Kind, Kinds};
 
 /// How far before a value its label is looked for.
-const REACH: usize = 72;
+pub(crate) const REACH: usize = 72;
 /// Words between a label and its value that are skipped.
 const MOST_SKIPPED: usize = 3;
 const MOST_WORDS: usize = 8;

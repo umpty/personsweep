@@ -200,7 +200,16 @@ impl<R: Read> Reader<'_, R> {
                     return Ok(());
                 }
                 _ if byte.is_ascii_whitespace() && value.is_empty() => {}
-                _ => value.push(byte),
+                _ => {
+                    value.push(byte);
+                    // The rest of a number or a word at once.
+                    let ready = self.window.ready();
+                    let is_plain =
+                        |byte: &&u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-');
+                    let count = ready.iter().take_while(is_plain).count();
+                    value.extend_from_slice(&ready[..count]);
+                    self.window.skip(count);
+                }
             }
         }
     }

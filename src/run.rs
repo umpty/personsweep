@@ -15,14 +15,12 @@ use globset::GlobSet;
 
 use crate::finding::Reason;
 use crate::history;
-use crate::open::{self, Name, Report, Settings};
+use crate::open::{self, Name, Report, STACK, Settings};
 
 /// Files that wait for a thread.
 const WAITING: usize = 256;
 /// How often the progress is told.
 const TICK: Duration = Duration::from_millis(500);
-/// The stack of a thread, for archives inside archives.
-const STACK: usize = 16 << 20;
 
 /// Directories without files of anybody. Reading some of them never ends.
 const KERNEL: [&str; 3] = ["/dev", "/proc", "/sys"];
@@ -39,7 +37,7 @@ pub(crate) struct Plan<'run> {
 /// What the run tells while it goes on.
 pub(crate) enum News {
     Report(Report),
-    /// Files done until now, and their bytes.
+    /// Files done until now, and the bytes that were read or unpacked.
     Progress {
         files: u64,
         bytes: u64,
@@ -136,19 +134,21 @@ fn collect<E>(
     tell: &mut impl FnMut(News) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut early = BTreeMap::new();
-    let (mut next, mut files, mut bytes) = (0, 0, 0);
+    let (mut next, mut files) = (0, 0);
     loop {
         match reports.recv_timeout(TICK) {
             Ok((number, report)) => {
                 files += report.files;
-                bytes += report.bytes;
                 early.insert(number, report);
                 while let Some(report) = early.remove(&next) {
                     tell(News::Report(report))?;
                     next += 1;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => tell(News::Progress { files, bytes })?,
+            Err(RecvTimeoutError::Timeout) => tell(News::Progress {
+                files,
+                bytes: open::DONE.load(Ordering::Relaxed),
+            })?,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
