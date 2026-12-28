@@ -4,8 +4,6 @@
 
 Finds personal data in logs, dumps, archives and repositories, always masked.
 
-Not released yet.
-
 ## Install and update
 
 Linux and macOS:
