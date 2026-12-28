@@ -131,9 +131,10 @@ fn is_border(row: &Row) -> bool {
 
 /// The label of a value that is nothing but a label.
 pub(super) fn exact_label(value: &[u8]) -> Label {
+    let value = heading(value);
     let is_short = value.len() <= LONGEST_NAME && !value.is_empty();
     // A name is words, and a colon behind them. Code has more signs.
-    let is_code = |byte: &u8| b"{}[]()<>\"'`=;:\\/".contains(byte);
+    let is_code = |byte: &u8| b"{}[]()<>\"'`=;:\\".contains(byte);
     let body = value.strip_suffix(b":").unwrap_or(value);
     if !is_short
         || value.iter().any(u8::is_ascii_digit)
@@ -146,6 +147,34 @@ pub(super) fn exact_label(value: &[u8]) -> Label {
         label @ Label::Is(_) => label,
         _ => Label::None,
     }
+}
+
+/// What a name says without what programs and people put round it, as in `[bsn]`,
+/// `BSN (9 cijfers)` and `Telefoon 1`.
+fn heading(value: &[u8]) -> &[u8] {
+    let mut value = value.trim_ascii();
+    if let Some(inner) = value
+        .strip_prefix(b"[")
+        .and_then(|inner| inner.strip_suffix(b"]"))
+    {
+        value = inner.trim_ascii();
+    }
+    if let Some(open) = value.iter().position(|byte| *byte == b'(')
+        && value.ends_with(b")")
+        && open > 0
+        && value[..open].ends_with(b" ")
+    {
+        value = value[..open].trim_ascii_end();
+    }
+    let digits = value
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits > 0 && digits <= 2 && value[..value.len() - digits].ends_with(b" ") {
+        value = value[..value.len() - digits].trim_ascii_end();
+    }
+    value
 }
 
 /// Whether a row has names: at least one that is known, or only such as programs

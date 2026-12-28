@@ -574,8 +574,15 @@ impl Line<'_> {
     /// mail address.
     fn is_part_of_number(&self, start: usize, end: usize) -> bool {
         let (before, after) = (&self.text[..start], &self.text[end..]);
+        // A whole number as pandas and spreadsheets write it: `999900055.0`.
+        let decimals = match after {
+            [b'.', b'0', b'0', rest @ ..] | [b'.', b'0', rest @ ..] => rest,
+            _ => after,
+        };
+        let is_whole = decimals.len() < after.len()
+            && !matches!(decimals, [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]);
         matches!(before, [.., b'0'..=b'9', b'.'])
-            || matches!(after, [b'.', b'0'..=b'9', ..])
+            || !is_whole && matches!(after, [b'.', b'0'..=b'9', ..])
             || matches!(after, [b'@', ..])
     }
 

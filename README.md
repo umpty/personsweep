@@ -71,7 +71,7 @@ It does not look for names, street addresses, dates of birth, passport numbers o
 
 ### Where it looks
 
-- Text of any kind, also in UTF-16, and in UTF-32 when it starts with its mark.
+- Text of any kind, also in UTF-16, and in UTF-32 when it starts with its mark. Quoted-printable text is joined and decoded, and so are the escapes `\u002B`, `&#43;` and `%2B`.
 - Documents and spreadsheets that are zip archives, such as `.docx`, `.pptx`, `.xlsx` and `.ods`, with their tables by column.
 - Dumps of MySQL, MariaDB, PostgreSQL, SQLite and SQL Server, by table and column. Files with columns.
 - gzip, bzip2, xz, zstd, zip and tar, also inside each other.
@@ -83,8 +83,9 @@ What is not read is named: PDF, databases as files, 7z, RAR, everything that is 
 ### What it does not see
 
 - What is in pictures, sound, films, fonts and programs, or behind their end. They are only counted.
-- Text that is encoded inside other text, such as the attachments of a mail.
-- What stands behind the end of a compressed file or archive. It is named as damaged, and the file is read up to there. A zip archive with anything behind its end is not opened at all, and is named.
+- Content in base64 inside text, such as the attachment of a mail, a `data:` address or a value in LDIF. It is not decoded, and the file is named as not read, so the exit code is 3 when nothing else was found. Pictures are only counted.
+- A part that is not text and is shorter than about a hundred bytes, between text. It is read as loose text and not told.
+- What stands behind the end of a compressed file or archive. It is named as damaged, and the file is read up to there. A zip archive with anything behind its end is not opened at all, and is named as such.
 - A Git repository inside a tar or zip archive. Its objects are named as not read. Scan the repository itself, unpacked.
 - In files with columns of a fixed width, a number that touches the next word. The names above such columns, and those of a table in HTML, do not count as labels.
 - A value that goes on in the next line.

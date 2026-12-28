@@ -31,6 +31,9 @@ pub(super) struct Entry {
     offset: u64,
 }
 
+/// What is said when the list of files is there, and something stands behind it.
+pub(super) const FOLLOWED: &str = "something follows its end";
+
 fn damaged(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
@@ -80,7 +83,14 @@ fn end<R: Read + Seek>(archive: &mut R, length: u64) -> io::Result<End> {
                 && record.len() >= END
                 && usize::from(u16_at(record, 20)) == record.len() - END
         })
-        .ok_or_else(|| damaged("no list of files"))?;
+        .ok_or_else(|| {
+            let has_end = memchr::memmem::find(&bytes, b"PK\x05\x06").is_some();
+            damaged(if has_end {
+                FOLLOWED
+            } else {
+                "no list of files"
+            })
+        })?;
     let record = &bytes[at..];
     let position = length - tail + at as u64;
     if u16_at(record, 4) != 0 && u16_at(record, 4) != 0xffff {

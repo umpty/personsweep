@@ -2,6 +2,7 @@
 
 mod characters;
 mod columns;
+mod mail;
 mod markup;
 mod sql;
 mod table;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use self::characters::Characters;
 pub(crate) use self::characters::is_text;
 use self::columns::Layout;
+use self::mail::{Effect, Mime};
 pub(crate) use self::markup::{Document, Scope, Strings, is_workbook, read_document, read_sheet};
 use self::sql::Dump;
 use self::table::exact_label;
@@ -39,6 +41,10 @@ pub(crate) struct Reader<'tally, R> {
     foreign: u64,
     /// The last line, when it is short enough to be a label.
     above: Vec<u8>,
+    mime: Mime,
+    /// What stands before the line that goes on, and where it started.
+    held: Vec<u8>,
+    held_at: Option<Position>,
 }
 
 impl<'tally, R: Read> Reader<'tally, R> {
@@ -60,6 +66,9 @@ impl<'tally, R: Read> Reader<'tally, R> {
             row: 0,
             foreign: 0,
             above: Vec::new(),
+            mime: Mime::default(),
+            held: Vec::new(),
+            held_at: None,
         }
     }
 
@@ -98,10 +107,42 @@ impl<'tally, R: Read> Reader<'tally, R> {
                 }
             }
             let text = self.window.text(&piece);
-            let position = Position {
+            let mut position = Position {
                 line: self.line,
                 row: self.row,
                 character: self.character,
+            };
+            if self.character == 0 && piece.is_last {
+                if mail::is_header(text) {
+                    let text = text.to_vec();
+                    if matches!(self.mime.line(&text), Effect::Encoded) {
+                        self.tally.encoded = true;
+                    }
+                }
+                if mail::has_encoded(text) {
+                    self.tally.encoded = true;
+                }
+            }
+            let mut joined = None;
+            if self.mime.in_quoted && piece.is_last {
+                let (decoded, goes_on) = mail::quoted(text);
+                position = *self.held_at.get_or_insert(position);
+                self.held.extend(decoded);
+                if goes_on {
+                    self.held_at = Some(position);
+                } else {
+                    self.held_at = None;
+                    joined = Some(std::mem::take(&mut self.held));
+                }
+            } else if !self.held.is_empty() {
+                joined = Some(std::mem::take(&mut self.held));
+                self.held_at = None;
+            }
+            let text = self.window.text(&piece);
+            let text = match &joined {
+                Some(joined) => joined.as_slice(),
+                None if self.mime.in_quoted && piece.is_last => &[],
+                None => text,
             };
             let context = below(&mut self.above, self.context, text);
             detect::scan(

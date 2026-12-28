@@ -332,6 +332,8 @@ impl Opener {
             Reason::Failed(error.to_string())
         } else if error.kind() == io::ErrorKind::OutOfMemory {
             Reason::TooLarge
+        } else if error.to_string() == zip::FOLLOWED {
+            Reason::Format("a zip archive that was not opened, because something follows its end")
         } else {
             Reason::Damaged
         };
@@ -363,6 +365,13 @@ impl Opener {
 
     /// Reads what comes out of a file, whatever it is.
     fn stream(&mut self, name: &Name, mut window: Window<&mut dyn Read>, depth: usize) {
+        if name
+            .inside
+            .last()
+            .is_some_and(|member| format::is_loose_object(member))
+        {
+            return self.unread(name, Reason::Format(format::OBJECTS));
+        }
         let sample = match window.peek(SAMPLE) {
             Ok(sample) => sample,
             Err(error) => return self.failed(name, &error),
@@ -445,8 +454,12 @@ impl Opener {
             Some(Document::Text) => text::read_document(window, scope),
             None => Reader::new(window, known, kinds, context, &mut tally).read(),
         };
+        let encoded = tally.encoded;
         self.found(name, tally);
         self.report.files += 1;
+        if encoded {
+            self.unread(name, Reason::Encoded);
+        }
         match result {
             Err(error) => self.failed(name, &error),
             Ok(0) => {}

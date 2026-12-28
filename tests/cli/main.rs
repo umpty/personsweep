@@ -10,6 +10,7 @@ mod notations;
 mod result;
 mod tables;
 mod texts;
+mod third;
 mod usage;
 
 use std::fs;
