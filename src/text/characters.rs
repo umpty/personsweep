@@ -28,7 +28,7 @@ enum Part {
 
 /// Whether the start of a file is text of any kind.
 pub(crate) fn is_text(sample: &[u8]) -> bool {
-    let marked = mark(sample).is_some();
+    let marked = mark(sample).is_some() || mark_four(sample).is_some();
     let mut chunks = sample.chunks(CHUNK);
     marked
         || chunks
@@ -50,6 +50,16 @@ fn mark(sample: &[u8]) -> Option<Order> {
         [0xff, 0xfe, 0, 0, ..] => None,
         [0xff, 0xfe, ..] => Some(Order::Little),
         [0xfe, 0xff, ..] => Some(Order::Big),
+        _ => None,
+    }
+}
+
+/// The mark of text with four bytes for each character, as Windows PowerShell
+/// writes with `-Encoding UTF32`.
+fn mark_four(sample: &[u8]) -> Option<Order> {
+    match sample {
+        [0xff, 0xfe, 0, 0, ..] => Some(Order::Little),
+        [0, 0, 0xfe, 0xff, ..] => Some(Order::Big),
         _ => None,
     }
 }
@@ -169,6 +179,8 @@ pub(crate) struct Characters<R> {
     inner: R,
     /// What the mark at the start says.
     order: Option<Order>,
+    /// Whether the mark at the start says four bytes for each character.
+    four: Option<Order>,
     is_started: bool,
     /// Lines end with a return only, as on the first Macs and still in Excel.
     has_old_ends: bool,
@@ -188,6 +200,7 @@ impl<R: Read> Characters<R> {
         Self {
             inner,
             order: None,
+            four: None,
             is_started: false,
             has_old_ends: false,
             is_done: false,
@@ -228,6 +241,7 @@ impl<R: Read> Characters<R> {
         let is_start = !std::mem::replace(&mut self.is_started, true);
         if is_start {
             self.order = mark(&self.rest);
+            self.four = mark_four(&self.rest);
         }
         let is_last = self.is_done || self.failure.is_some();
         let whole = if is_last {
@@ -266,6 +280,13 @@ impl<R: Read> Characters<R> {
     }
 
     fn take(&mut self, chunk: &[u8]) {
+        if let Some(order) = self.four {
+            widen_four(chunk, order, &mut self.ready);
+            if self.passed >= self.known {
+                self.foreign += (chunk.len() % 4) as u64;
+            }
+            return;
+        }
         let part = match (judge(chunk), self.order) {
             // Letters of other alphabets have no zeros, and then the mark says it.
             (part @ (Part::Plain | Part::Mixed | Part::Foreign), Some(order))
@@ -330,6 +351,19 @@ fn widen(chunk: &[u8], order: Order, into: &mut Vec<u8>) {
         into.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
     }
     into.extend_from_slice(chunk.as_chunks::<2>().1);
+}
+
+fn widen_four(chunk: &[u8], order: Order, into: &mut Vec<u8>) {
+    let (whole, rest) = chunk.as_chunks::<4>();
+    for four in whole {
+        let number = match order {
+            Order::Little => u32::from_le_bytes(*four),
+            Order::Big => u32::from_be_bytes(*four),
+        };
+        let character = char::from_u32(number).unwrap_or(char::REPLACEMENT_CHARACTER);
+        into.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+    into.extend_from_slice(rest);
 }
 
 impl<R: Read> Read for Characters<R> {
