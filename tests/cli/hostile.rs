@@ -189,6 +189,89 @@ fn many_files_together_have_one_limit_of_memory() {
     assert!(kilobytes < 800 << 10, "{kilobytes} KB");
 }
 
+/// A zip archive with entries that are not packed, so that it is as large as what
+/// is in it.
+#[cfg(target_os = "linux")]
+fn stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let number = |value: usize| u32::try_from(value).expect("it is small").to_le_bytes();
+    let (mut archive, mut list) = (Vec::new(), Vec::new());
+    for (name, content) in entries {
+        let mut sum = flate2::Crc::new();
+        sum.update(content);
+        let mut about = vec![10, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        about.extend(sum.sum().to_le_bytes());
+        about.extend(number(content.len()));
+        about.extend(number(content.len()));
+        about.extend(u16::try_from(name.len()).expect("short").to_le_bytes());
+        about.extend([0, 0]);
+        list.extend(
+            [
+                b"PK\x01\x02\x0a\0",
+                &about[..],
+                &[0; 10],
+                &number(archive.len()),
+            ]
+            .concat(),
+        );
+        list.extend(name.as_bytes());
+        archive.extend([b"PK\x03\x04", &about[..], name.as_bytes(), content].concat());
+    }
+    let start = archive.len();
+    archive.extend(&list);
+    let count = u16::try_from(entries.len()).expect("few").to_le_bytes();
+    archive.extend(b"PK\x05\x06\0\0\0\0");
+    archive.extend(
+        [
+            &count[..],
+            &count,
+            &number(list.len()),
+            &number(start),
+            &[0, 0],
+        ]
+        .concat(),
+    );
+    archive
+}
+
+/// Each level holds an archive that is as large as it is allowed to be, inside
+/// one that is small, and the next one is inside that. Held all at once they take
+/// more than the limit, and a few files together take more still.
+#[cfg(target_os = "linux")]
+#[test]
+fn archives_inside_archives_keep_to_one_limit_of_memory() {
+    if !std::path::Path::new("/usr/bin/time").exists() {
+        assert!(std::env::var_os("CI").is_none(), "time is not installed");
+        return;
+    }
+    let mut inner = stored(&[("a.txt", b"nothing to find\n")]);
+    for _ in 0..6 {
+        let large = stored(&[("pad", &vec![0; 64 << 20]), ("a.zip", &inner)]);
+        inner = zip("a.zip", &large);
+    }
+    let place = Place::new();
+    for number in 0..6 {
+        place.write(&format!("{number}.zip"), &inner);
+    }
+    let output = std::process::Command::new("/usr/bin/time")
+        .args([
+            "-f",
+            "%M",
+            env!("CARGO_BIN_EXE_personsweep"),
+            "scan",
+            "--quiet",
+            "--threads",
+            "6",
+            ".",
+        ])
+        .current_dir(place.path(""))
+        .output()
+        .expect("time starts");
+    let text = String::from_utf8_lossy(&output.stderr);
+    let last = text.lines().last().expect("the memory");
+    let kilobytes: u64 = last.parse().expect("a number");
+    assert!(kilobytes < 600 << 10, "{kilobytes} KB");
+}
+
 /// Zeros in gzip, a thousand times smaller than what comes out.
 #[test]
 fn a_bomb_is_stopped() {

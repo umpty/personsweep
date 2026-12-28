@@ -81,6 +81,36 @@ fn a_text_is_read_whatever_it_starts_with() {
 }
 
 /// As `Out-File -Append` of Windows PowerShell does to a log.
+/// What Windows PowerShell writes with `-Encoding UTF32`.
+#[test]
+fn text_in_four_bytes_is_read() {
+    let text =
+        "2026-05-01 10:00:00 INFO bsn=999900055 mail=ada.kestrel@made-up-mail.eu\r\n".repeat(300);
+    let little: Vec<u8> = std::iter::once(0xfeff_u32)
+        .chain(text.chars().map(u32::from))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let big: Vec<u8> = std::iter::once(0xfeff_u32)
+        .chain(text.chars().map(u32::from))
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    for (name, content) in [("little.log", little), ("big.log", big)] {
+        let place = Place::new();
+        place.write(name, content);
+        let run = place.run(&["scan", "--json", name]);
+        assert_eq!(
+            found(&run),
+            [
+                format!("{name} | text | nl-bsn 300"),
+                format!("{name} | text | email 300")
+            ],
+            "{name}"
+        );
+        assert_eq!(run.err, "", "{name}");
+        assert_eq!(run.code, Some(1), "{name}");
+    }
+}
+
 #[test]
 fn text_in_two_bytes_behind_other_text_is_read() {
     let line = "2026-05-01 10:00:00 INFO request done\r\n";

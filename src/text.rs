@@ -69,7 +69,12 @@ impl<'tally, R: Read> Reader<'tally, R> {
         if self.window.peek(3)? == b"\xef\xbb\xbf" {
             self.window.skip(3);
         }
-        let layout = Layout::of(self.window.peek(SAMPLE)?);
+        let sample = self.window.peek(SAMPLE)?;
+        let layout = if sql::has_statements(sample) {
+            None
+        } else {
+            Layout::of(sample)
+        };
         if let Some(layout) = layout {
             self.columns(&layout)?;
         }

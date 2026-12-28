@@ -71,7 +71,7 @@ It does not look for names, street addresses, dates of birth, passport numbers o
 
 ### Where it looks
 
-- Text of any kind, also in UTF-16.
+- Text of any kind, also in UTF-16, and in UTF-32 when it starts with its mark.
 - Documents and spreadsheets that are zip archives, such as `.docx`, `.pptx`, `.xlsx` and `.ods`, with their tables by column.
 - Dumps of MySQL, MariaDB, PostgreSQL, SQLite and SQL Server, by table and column. Files with columns.
 - gzip, bzip2, xz, zstd, zip and tar, also inside each other.
@@ -84,6 +84,8 @@ What is not read is named: PDF, databases as files, 7z, RAR, everything that is 
 
 - What is in pictures, sound, films, fonts and programs, or behind their end. They are only counted.
 - Text that is encoded inside other text, such as the attachments of a mail.
+- What stands behind the end of a compressed file or archive. It is named as damaged, and the file is read up to there. A zip archive with anything behind its end is not opened at all, and is named.
+- A Git repository inside a tar or zip archive. Its objects are named as not read. Scan the repository itself, unpacked.
 - In files with columns of a fixed width, a number that touches the next word. The names above such columns, and those of a table in HTML, do not count as labels.
 - A value that goes on in the next line.
 - A phone number without a plus and without a label, unless it starts with a zero and has signs in it, as `06-12345678`. Then it is possible.
