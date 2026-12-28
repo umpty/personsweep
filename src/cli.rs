@@ -17,7 +17,7 @@ use self::help::{HELP, KINDS_HELP, SCAN_HELP};
 use self::output::Output;
 use crate::fault;
 use crate::kind::Kind;
-use crate::shown::masked;
+use crate::shown::{masked, shown};
 
 const FOUND: u8 = 1;
 const WRONG_USAGE: u8 = 2;
@@ -159,9 +159,12 @@ pub fn main() -> ExitCode {
 
 /// Writes a message to stderr. There is nowhere to report a failure to do so.
 fn complain(message: &str) {
-    let message = masked(message.as_bytes());
-    let message = String::from_utf8_lossy(&message);
-    let _ = writeln!(io::stderr(), "personsweep: {message}");
+    let _ = writeln!(io::stderr(), "{}", complaint(message));
+}
+
+/// A message can quote an argument, a path or an error of the system.
+fn complaint(message: &str) -> String {
+    format!("personsweep: {}", shown(message.as_bytes()))
 }
 
 /// A message of a panic can quote the data that caused it, so only the place is
@@ -252,6 +255,14 @@ fn count(number: u64, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_shows_no_value() {
+        assert_eq!(
+            complaint("cannot write klant-999900055/\u{1b}[31m"),
+            "personsweep: cannot write klant-*********/\\u{1b}[31m"
+        );
+    }
 
     const STARTED: &str = "PERSONSWEEP_TEST_PANICS";
 
