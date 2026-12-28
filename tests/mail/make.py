@@ -10,7 +10,7 @@ from email.policy import SMTP
 from pathlib import Path
 
 DRAW = random.Random(20261228)
-SCALE = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+SCALE = int(sys.argv[2]) if len(sys.argv) > 2 and __name__ == "__main__" else 1
 TEXTS = {
     "nl": "Beste Zork,\n\nHierbij de gegevens van uw aanvraag. Wij hebben uw burgerservicenummer ontvangen en de zaak in behandeling genomen, zoals afgesproken.\n\n{number}\n\nMet vriendelijke groet,\nHet team\n",
     "de": "Sehr geehrter Herr Zork,\n\nanbei die Daten Ihres Antrags. Wir haben Ihre Nummer erhalten und bearbeiten die Sache wie vereinbart; für Rückfragen stehen wir gern zur Verfügung.\n\n{number}\n\nMit freundlichen Grüßen\n",
@@ -145,4 +145,5 @@ def main():
     print(count, "mails")
 
 
-main()
+if __name__ == "__main__":
+    main()

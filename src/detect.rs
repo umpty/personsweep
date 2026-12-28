@@ -259,7 +259,19 @@ const CLASS: [u8; 256] = {
         let is_start = byte.is_ascii_digit() || byte == b'@' || byte == b'%';
         let is_joint = matches!(
             byte,
-            b' ' | b'-' | b'.' | b'/' | b'_' | b'+' | b'(' | b')' | b'&' | b'%' | 0xc2 | 0xe2
+            b' ' | b'-'
+                | b'.'
+                | b'/'
+                | b'_'
+                | b'+'
+                | b'('
+                | b')'
+                | b'&'
+                | b'%'
+                | 0xa0
+                | 0xad
+                | 0xc2
+                | 0xe2
         );
         class[byte as usize] = if is_start { START } else { 0 }
             | if byte.is_ascii_alphanumeric() {
@@ -350,7 +362,8 @@ fn separator(text: &[u8]) -> usize {
         | [0xe2, 0x80, 0x82..=0x8b | 0x90..=0x95 | 0xaf, ..]
         | [0xe2, 0x88, 0x92, ..]
         | [b'%', b'2', b'0' | b'D' | b'd', ..] => 3,
-        [b' ' | b'-' | b'.' | b'/' | b'_', ..] => 1,
+        // The hard space and the soft hyphen are one byte in the older encoding of Western Europe.
+        [b' ' | b'-' | b'.' | b'/' | b'_' | 0xa0 | 0xad, ..] => 1,
         [b'&', ..] => [
             &b"&nbsp;"[..],
             b"&#160;",

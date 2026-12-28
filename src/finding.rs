@@ -135,6 +135,8 @@ pub(crate) struct Tally {
     hasher: RandomState,
     /// Whether the file has text in it that is encoded and was not decoded.
     pub(crate) encoded: bool,
+    /// Whether a mail has parts inside parts to a depth that is not read.
+    pub(crate) deep: bool,
     /// Pictures, sound, films and fonts that were in base64 in the text.
     pub(crate) media: Vec<&'static str>,
 }
@@ -363,8 +365,8 @@ impl std::fmt::Display for Reason {
             }
             Self::Binary => "not text and not a known format. Only the loose text in it was read",
             Self::TextEnds => "has parts that are not text. Only the loose text in them was read",
-            Self::Encoded => "has content in base64, which was not decoded",
-            Self::TooDeep => "too many archives inside each other",
+            Self::Encoded => "has content in base64 or another encoding, which was not decoded",
+            Self::TooDeep => "too many archives or parts inside each other",
             Self::TooLarge => "too large to hold in memory",
             Self::Fault => "not understood, because of a fault in personsweep. Please report it",
             Self::Missing(1) => "an object that is not there or is damaged",

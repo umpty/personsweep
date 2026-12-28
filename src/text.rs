@@ -82,7 +82,7 @@ impl<'tally, R: Read> Reader<'tally, R> {
             self.window.skip(3);
         }
         let sample = self.window.peek(SAMPLE)?;
-        let layout = if sql::has_statements(sample) {
+        let layout = if sql::has_statements(sample) || mail::has_headers(sample) {
             None
         } else {
             Layout::of(sample)
@@ -120,6 +120,7 @@ impl<'tally, R: Read> Reader<'tally, R> {
                     Effect::Nothing => {}
                     Effect::Encoded => self.tally.encoded = true,
                     Effect::Media(what) => self.tally.media.push(what),
+                    Effect::Deep => self.tally.deep = true,
                 }
                 if self.mime.is_ldif_value(text) {
                     self.tally.encoded = true;
@@ -163,6 +164,11 @@ impl<'tally, R: Read> Reader<'tally, R> {
             }
         }
         self.read_held(&slot);
+        match self.mime.finish() {
+            Effect::Nothing | Effect::Deep => {}
+            Effect::Encoded => self.tally.encoded = true,
+            Effect::Media(what) => self.tally.media.push(what),
+        }
         Ok(())
     }
 
