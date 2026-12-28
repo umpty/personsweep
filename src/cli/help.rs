@@ -69,7 +69,7 @@ With --json every line is one object. The field type says which:
   summary    version, files, bytes, sure, possible, accepted, examples, not_read,
              media, excluded, histories, histories_shallow, histories_left_out,
              links, devices, complete
-reason is failed, encrypted, damaged, format, binary, text_ends, unlisted,
+reason is failed, encrypted, damaged, format, binary, text_ends, encoded, unlisted,
 elsewhere, too_deep, too_large, too_much, missing or fault. commit has id, and known says whether a
 commit has the content. Fields that say nothing are left out.
 

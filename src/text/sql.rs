@@ -163,6 +163,8 @@ struct Head {
     /// How many bytes it takes.
     length: usize,
     has_backticks: bool,
+    /// The sign between the values when the rows are in the form of CSV.
+    csv: Option<u8>,
 }
 
 impl<R: Read> Reader<'_, R> {
@@ -395,9 +397,66 @@ impl<R: Read> Reader<'_, R> {
         }
     }
 
+    /// Reads the rows of `COPY ... WITH (FORMAT csv)`.
+    fn copy_csv(&mut self, head: Head, dump: &Dump, delimiter: u8) -> io::Result<()> {
+        let (table, mut columns) = dump.columns(head);
+        let (mut number, mut value, mut is_quoted) = (0, Vec::new(), false);
+        while let Some(piece) = self.window.piece()? {
+            let text = self.window.text(&piece).to_vec();
+            self.window.finish(&piece);
+            if number == 0 && value.is_empty() && !is_quoted && text == b"\\." {
+                self.line += 1;
+                return Ok(());
+            }
+            let mut at = 0;
+            while at < text.len() {
+                let byte = text[at];
+                at += 1;
+                if is_quoted {
+                    if byte != b'"' {
+                        value.push(byte);
+                    } else if text.get(at) == Some(&b'"') {
+                        value.push(b'"');
+                        at += 1;
+                    } else {
+                        is_quoted = false;
+                    }
+                } else if byte == b'"' && value.is_empty() {
+                    is_quoted = true;
+                } else if byte == delimiter {
+                    while columns.len() <= number {
+                        columns.push(Column::new(table.as_ref(), None, columns.len()));
+                    }
+                    self.value(&columns[number], &mut value);
+                    number = (number + 1).min(MOST_COLUMNS);
+                } else {
+                    value.push(byte);
+                }
+            }
+            while columns.len() <= number {
+                columns.push(Column::new(table.as_ref(), None, columns.len()));
+            }
+            self.shorten(&columns[number], &mut value);
+            if piece.is_last {
+                self.line += 1;
+                if is_quoted {
+                    value.push(b'\n');
+                } else {
+                    self.value(&columns[number], &mut value);
+                    number = 0;
+                    self.row += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the rows that `pg_dump` writes: lines with tabs between the values.
     fn copy(&mut self, head: Head, dump: &Dump) -> io::Result<()> {
         self.take_head(head.length);
+        if let Some(delimiter) = head.csv {
+            return self.copy_csv(head, dump, delimiter);
+        }
         let (table, mut columns) = dump.columns(head);
         let (mut number, mut value) = (0, Vec::new());
         while let Some(piece) = self.window.piece()? {
@@ -429,6 +488,18 @@ impl<R: Read> Reader<'_, R> {
         }
         Ok(())
     }
+}
+
+/// The sign between the values when what follows `FROM stdin` says CSV.
+fn csv_form(options: &[u8]) -> Option<u8> {
+    let lower = options.to_ascii_lowercase();
+    memchr::memmem::find(&lower, b"csv")?;
+    let delimiter = memchr::memmem::find(&lower, b"delimiter").and_then(|at| {
+        let rest = &options[at + 9..];
+        let quote = rest.iter().position(|byte| *byte == b'\'')?;
+        rest.get(quote + 1).copied()
+    });
+    Some(delimiter.unwrap_or(b','))
 }
 
 fn is_word(byte: u8) -> bool {
@@ -509,6 +580,7 @@ fn copy_head(text: &[u8]) -> Result<Head, Not> {
     let end = end.ok_or(Not::Yet)?;
     head.length = signs.at + end + 1;
     if rest[..end].contains(&b';') {
+        head.csv = csv_form(&rest[..end]);
         Ok(head)
     } else {
         Err(Not::Ever)

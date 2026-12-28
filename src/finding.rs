@@ -133,6 +133,8 @@ pub(crate) struct Tally {
     numbers: HashMap<Place, usize>,
     examples: u64,
     hasher: RandomState,
+    /// Whether the file has text in it that is encoded and was not decoded.
+    pub(crate) encoded: bool,
 }
 
 impl Tally {
@@ -302,6 +304,8 @@ pub(crate) enum Reason {
     Format(&'static str),
     Binary,
     TextEnds,
+    /// Content in base64 or the like, which is not decoded.
+    Encoded,
     /// Something in an archive that its list does not name.
     Unlisted,
     /// A link, or something else that says where the content is.
@@ -325,6 +329,7 @@ impl Reason {
             Self::Format(_) => "format",
             Self::Binary => "binary",
             Self::TextEnds => "text_ends",
+            Self::Encoded => "encoded",
             Self::Unlisted => "unlisted",
             Self::Elsewhere(_) => "elsewhere",
             Self::TooDeep => "too_deep",
@@ -349,6 +354,7 @@ impl std::fmt::Display for Reason {
             }
             Self::Binary => "not text and not a known format. Only the loose text in it was read",
             Self::TextEnds => "has parts that are not text. Only the loose text in them was read",
+            Self::Encoded => "has content in base64, which was not decoded",
             Self::TooDeep => "too many archives inside each other",
             Self::TooLarge => "too large to hold in memory",
             Self::Fault => "not understood, because of a fault in personsweep. Please report it",

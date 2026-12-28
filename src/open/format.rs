@@ -28,6 +28,24 @@ pub(super) enum Format {
 pub(super) const POSTGRES: &str =
     "a PostgreSQL dump in its own format. This reads it: pg_restore -f - FILE | personsweep scan -";
 
+pub(super) const OBJECTS: &str =
+    "the objects of a Git repository. Scan the repository itself, unpacked";
+
+/// Whether the path inside an archive is that of a loose object of Git.
+pub(super) fn is_loose_object(path: &[u8]) -> bool {
+    let mut parts = path.rsplit(|byte| *byte == b'/');
+    let (Some(file), Some(directory), Some(objects)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let is_hex = |bytes: &[u8]| bytes.iter().all(u8::is_ascii_hexdigit);
+    objects == b"objects"
+        && directory.len() == 2
+        && matches!(file.len(), 38 | 62)
+        && is_hex(directory)
+        && is_hex(file)
+}
+
 const CLOSED: &[(&[u8], &str)] = &[
     (
         b"SQLite format 3\0",
