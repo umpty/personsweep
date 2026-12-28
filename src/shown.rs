@@ -3,9 +3,10 @@
 
 use std::fmt::Write as _;
 
+use crate::check::{iban_length, passes};
 use crate::detect::{self, Context, Hit, Sink};
 use crate::finding::Place;
-use crate::kind::Kinds;
+use crate::kind::{Kind, Kinds};
 use crate::open::Name;
 
 /// The places in a text where something was found, sure or not.
@@ -19,57 +20,126 @@ impl Sink for Spots {
     fn counted(&mut self, _: Kinds, _: Kinds, _: &[u8], _: usize) {}
 }
 
-/// All that is written like a mail address, also when something behind it makes
-/// it none, as in `ada@example.org.mbox`.
-fn addresses(text: &[u8]) -> Vec<(usize, usize)> {
+/// Every word with an at sign in it, whether it is a mail address or not, up to the
+/// next space or sign of a path. Only the version of a package is none, as in
+/// `react@18.2.0`.
+fn around_signs(text: &[u8]) -> Vec<(usize, usize)> {
     let is_part =
-        |byte: &u8| byte.is_ascii_alphanumeric() || b"._%+'-".contains(byte) || *byte >= 0x80;
-    let signs = memchr::memchr_iter(b'@', text).map(|at| (at, 1));
-    let encoded = memchr::memmem::find_iter(text, b"%40").map(|at| (at, 3));
-    signs
-        .chain(encoded)
-        .filter_map(|(at, width)| {
-            let behind = at + width;
-            let before = text[..at]
+        |byte: &u8| !byte.is_ascii_whitespace() && !b"/\\:;,\"'<>()[]{}|=&?".contains(byte);
+    let mut start = 0;
+    let mut spots = Vec::new();
+    for word in text.chunk_by(|one, other| is_part(one) == is_part(other)) {
+        let encoded = memchr::memmem::find(word, b"%40").map(|at| (at, 3));
+        let sign = memchr::memchr(b'@', word).map(|at| (at, 1)).or(encoded);
+        if let Some((at, width)) = sign {
+            let (before, after) = (&word[..at], &word[at + width..]);
+            let is_version = after
                 .iter()
-                .rev()
-                .take_while(|byte| is_part(byte))
-                .count();
-            let after = text[behind..]
-                .iter()
-                .take_while(|byte| is_part(byte))
-                .count();
-            let domain = &text[behind..behind + after];
-            let has_name = |part: &[u8]| part.len() > 1 && part.iter().all(u8::is_ascii_alphabetic);
-            let is_domain = domain.split(|byte| *byte == b'.').skip(1).any(has_name);
-            (before > 0 && is_domain).then_some((at - before, behind + after))
-        })
-        .collect()
+                .all(|byte| byte.is_ascii_digit() || *byte == b'.');
+            // A scope of packages starts with the sign, as in `@types/node`.
+            let is_scope = before.is_empty() && !after.contains(&b'@');
+            if !is_version && !is_scope {
+                spots.push((start, start + word.len()));
+            }
+        }
+        start += word.len();
+    }
+    spots
+}
+
+/// Rows of eight digits or more, also with signs between them, unless they are a
+/// day of this century with a time.
+fn long_numbers(text: &[u8]) -> Vec<(usize, usize)> {
+    let mut spots = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        if !text[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let (start, mut end, mut digits) = (at, at, Vec::new());
+        while at < text.len() && at - end <= 3 {
+            if text[at].is_ascii_digit() {
+                digits.push(text[at]);
+                end = at + 1;
+            } else if !b" -._+()/".contains(&text[at]) && !matches!(text[at], 0xc2 | 0xa0) {
+                break;
+            }
+            at += 1;
+        }
+        at = end;
+        if digits.len() >= 8 && !is_day_and_time(&digits) {
+            spots.push((start, end));
+        }
+    }
+    spots
+}
+
+fn is_day_and_time(digits: &[u8]) -> bool {
+    let number = |at: usize| {
+        digits
+            .get(at..at + 2)
+            .map_or(0, |pair| (pair[0] - b'0') * 10 + pair[1] - b'0')
+    };
+    let is_day =
+        digits.starts_with(b"20") && (1..=12).contains(&number(4)) && (1..=31).contains(&number(6));
+    is_day && digits.len() <= 14 && number(8) < 24 && number(10) < 60 && number(12) < 60
+}
+
+/// Accounts and numbers with letters in them, wherever they start in a word.
+fn inside_words(text: &[u8]) -> Vec<(usize, usize)> {
+    let places: Vec<usize> = (0..text.len())
+        .filter(|at| text[*at].is_ascii_alphanumeric())
+        .collect();
+    let letters: Vec<u8> = places
+        .iter()
+        .map(|at| text[*at].to_ascii_uppercase())
+        .collect();
+    let mut spots = Vec::new();
+    for start in 0..letters.len() {
+        let rest = &letters[start..];
+        // The parts of an account can have signs between them, but not much else.
+        let mut add = |length: usize, kind: Kind, widest: usize| {
+            if let Some(value) = rest.get(..length) {
+                let (from, to) = (places[start], places[start + length - 1] + 1);
+                let is_word = kind == Kind::Iban || !text[from..to].contains(&b' ');
+                if to - from <= widest && is_word && passes(kind, value) {
+                    spots.push((from, to));
+                }
+            }
+        };
+        if let Some(length) = rest
+            .get(..2)
+            .and_then(|country| iban_length(&[country[0], country[1]]))
+        {
+            add(length, Kind::Iban, length * 3 / 2);
+        }
+        for (kind, length) in [
+            (Kind::ItCf, 16),
+            (Kind::PtCc, 12),
+            (Kind::EsDni, 9),
+            (Kind::IePps, 9),
+            (Kind::IePps, 8),
+            (Kind::FrNir, 15),
+        ] {
+            add(length, kind, length + 4);
+        }
+    }
+    spots
 }
 
 /// Puts a star in the place of every letter and digit of what is found, also
-/// when only some kinds were asked for.
+/// when only some kinds were asked for. It takes more than what the search finds,
+/// because a name has other words right next to a value.
 pub(crate) fn masked(text: &[u8]) -> Vec<u8> {
     let mut spots = Spots(Vec::new());
     detect::scan(text, Kinds::all(), Context::NAME, &mut spots);
-    spots.0.extend(addresses(text));
-    // A number can stick to other letters in a name, as in `t123456782`.
-    let is_break = |one: &u8, other: &u8| one.is_ascii_digit() == other.is_ascii_digit();
-    let mut start = 0;
-    for part in text.chunk_by(is_break) {
-        let mut inside = Spots(Vec::new());
-        if part[0].is_ascii_digit() {
-            detect::scan(part, Kinds::all(), Context::NAME, &mut inside);
-        }
-        let shifted = inside
-            .0
-            .into_iter()
-            .map(|(from, to)| (start + from, start + to));
-        spots.0.extend(shifted);
-        start += part.len();
-    }
+    let mut spots = spots.0;
+    spots.extend(around_signs(text));
+    spots.extend(long_numbers(text));
+    spots.extend(inside_words(text));
     let mut masked = text.to_vec();
-    for (start, end) in spots.0 {
+    for (start, end) in spots {
         for byte in &mut masked[start..end] {
             if byte.is_ascii_alphanumeric() || *byte >= 0x80 {
                 *byte = b'*';
@@ -152,7 +222,7 @@ impl Place {
     /// Where it is, for people, without the lines.
     pub(crate) fn shown(&self) -> String {
         match self {
-            Self::Name => "name of the file".to_owned(),
+            Self::Name => "name".to_owned(),
             Self::Text => "text".to_owned(),
             Self::Message => "message".to_owned(),
             Self::Column {
@@ -190,7 +260,21 @@ mod tests {
                 "mail/***.*******@****-**-****.**.****",
             ),
             ("NL73 TEST 0000 0001 23.csv", "**** **** **** **** **.csv"),
+            ("klantNL73TEST0000000123.txt", "klant******************.txt"),
+            ("06-12345678.txt", "**-********.txt"),
+            (
+                "backup-ada.kestrel@made-up-mail.eu-2026/a",
+                "******-***.*******@****-**-****.**-****/a",
+            ),
+            ("'+31612345678' is not in", "'+***********' is not in"),
+            ("ada@localhost", "***@*********"),
+            ("xRSSMRA85T10A562Sx", "x****************x"),
+            ("999 90/00.55", "*** **/**.**"),
             ("shop-2026.sql", "shop-2026.sql"),
+            ("shop-2026-12-28_10-30.sql", "shop-2026-12-28_10-30.sql"),
+            ("20261228103000.log", "20261228103000.log"),
+            ("react@18.2.0/index.js", "react@18.2.0/index.js"),
+            ("@types/node", "@types/node"),
         ] {
             assert_eq!(shown(name.as_bytes()), expected);
         }

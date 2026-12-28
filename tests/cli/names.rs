@@ -76,12 +76,14 @@ mod unix {
         symlink("..", place.path("dir/loop")).expect("a link");
         symlink("nothing", place.path("dir/broken")).expect("a link");
         let run = place.run(&["scan", "dir"]);
-        assert_eq!(run.code, Some(0));
-        assert!(
-            run.out.contains("Not looked in: 2 links to somewhere else"),
-            "{}",
-            run.out
-        );
+        assert_eq!(run.code, Some(3));
+        for name in ["dir/out", "dir/loop"] {
+            assert!(run.err.contains(name), "{}", run.err);
+        }
+        assert!(!run.err.contains("dir/in") && !run.err.contains("dir/broken"));
+        let run = place.run(&["scan", "--json", "dir"]);
+        assert_eq!(run.of("not_read")[0]["reason"], "elsewhere");
+        assert_eq!(run.of("summary")[0]["complete"], false);
         assert_eq!(place.run(&["scan", "dir/out"]).code, Some(1));
     }
 

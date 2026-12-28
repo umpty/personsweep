@@ -163,6 +163,7 @@ impl Line<'_> {
         }
         self.phone(start, digit, sink)
             .or_else(|| self.number(start, end, sink))
+            .or_else(|| self.national_phone(start, digit, sink))
             .unwrap_or(end)
     }
 
@@ -195,11 +196,13 @@ pub(crate) fn is_time(text: &[u8]) -> bool {
 /// of a number, also as an entity of HTML or encoded for an address.
 fn separator(text: &[u8]) -> usize {
     match text {
-        [b' ' | b'-' | b'.' | b'/' | b'_', ..] => 1,
         [0xc2, 0xa0 | 0xad, ..] => 2,
-        [0xe2, 0x80, 0x82..=0x8b | 0x90..=0x95 | 0xaf, ..]
+        // The first as in `850730 / 1234`.
+        [b' ', b'/' | b'-', b' ', ..]
+        | [0xe2, 0x80, 0x82..=0x8b | 0x90..=0x95 | 0xaf, ..]
         | [0xe2, 0x88, 0x92, ..]
         | [b'%', b'2', b'0' | b'D' | b'd', ..] => 3,
+        [b' ' | b'-' | b'.' | b'/' | b'_', ..] => 1,
         [b'&', ..] => [
             &b"&nbsp;"[..],
             b"&#160;",

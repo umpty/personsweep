@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use aho_corasick::AhoCorasick;
 
 use super::{Hit, Line, Sink, Strength, separator};
-use crate::kind::Kind;
+use crate::kind::{Kind, Kinds};
 use crate::label::{self, Label};
 
 /// The countries of the world by the first digits of their numbers.
@@ -40,6 +40,41 @@ const LENGTHS: &[(&str, usize, usize)] = &[
     ("49", 9, 15),
 ];
 
+/// Words in front of a number that somebody is called at. They are enough for one
+/// with a plus.
+const CALLS: &[&str] = &[
+    "sms",
+    "call",
+    "caller",
+    "called",
+    "callee",
+    "calling",
+    "dial",
+    "dialed",
+    "dialled",
+    "dialing",
+    "fax",
+    "to",
+    "from",
+    "text",
+    "contact",
+    "customer",
+    "client",
+    "user",
+    "recipient",
+    "sender",
+    "klant",
+    "kunde",
+    "naar",
+    "van",
+    "an",
+    "von",
+    "bel",
+    "belde",
+    "whatsapp",
+    "signal",
+];
+
 /// What is in every word for a phone number.
 static WORDS: LazyLock<AhoCorasick> = LazyLock::new(|| {
     let words = [
@@ -63,7 +98,22 @@ fn is_international(digits: &[u8]) -> bool {
         .map_or((8..=15).contains(&digits.len()), |(_, least, most)| {
             (*least..=*most).contains(&digits.len())
         });
-    known && fits && !is_filler(digits.as_bytes())
+    // In North America neither the area nor the exchange starts with a zero or one.
+    let is_dialled = !digits.starts_with('1')
+        || [1, 4].iter().all(|at| {
+            digits
+                .as_bytes()
+                .get(*at)
+                .is_some_and(|digit| *digit > b'1')
+        });
+    // Behind these countries comes no zero, as it does inside of them.
+    let has_zero = LENGTHS.iter().any(|(country, ..)| {
+        *country != "39"
+            && digits
+                .strip_prefix(country)
+                .is_some_and(|rest| rest.starts_with('0'))
+    });
+    known && fits && is_dialled && !has_zero && !is_filler(digits.as_bytes())
 }
 
 /// Whether this is a day of this century or the last one, as in 20260501.
@@ -128,12 +178,26 @@ impl Line<'_> {
         }
         let national =
             says && (8..=15).contains(&digits.len()) && !is_filler(&digits) && !is_day(&digits);
+        // The sign at the start of a line is that of a difference between files.
+        let is_added = plus && begin == 0 && !self.context.is_cell && !self.context.is_name;
+        let written = &self.text[digit..end];
+        let is_decimal = written
+            .iter()
+            .filter(|byte| !byte.is_ascii_digit())
+            .eq([&b'.']);
+        if plus && !says && !is_added {
+            let phone = Kinds::only(Kind::Phone);
+            let passed = if international && !is_decimal {
+                phone
+            } else {
+                Kinds::NONE
+            };
+            sink.counted(phone, passed, &digits, begin);
+        }
         if !international && !national {
             return None;
         }
-        // The sign at the start of a line is that of a difference between files.
-        let is_added = plus && begin == 0 && !self.context.is_cell && !self.context.is_name;
-        let strength = if says || self.context.is_cell || self.has_time() && !is_added {
+        let strength = if says || !is_decimal && self.is_called(begin) {
             Strength::Sure
         } else if is_added {
             return None;
@@ -147,6 +211,71 @@ impl Line<'_> {
             strength,
         });
         Some(end)
+    }
+
+    /// Whether one of the last words says that somebody is called.
+    fn is_called(&self, begin: usize) -> bool {
+        let near = &self.text[begin.saturating_sub(24)..begin];
+        let near = String::from_utf8_lossy(near).to_ascii_lowercase();
+        let words = near
+            .split(|sign: char| !sign.is_alphanumeric())
+            .filter(|word| !word.is_empty());
+        words.rev().take(2).any(|word| CALLS.contains(&word))
+    }
+
+    /// Looks for a number as it is dialled inside a country, such as `06-12345678`.
+    /// Without a label it is only possible.
+    pub(super) fn national_phone(
+        &mut self,
+        start: usize,
+        digit: usize,
+        sink: &mut impl Sink,
+    ) -> Option<usize> {
+        let is_free = |byte: &u8| !byte.is_ascii_alphanumeric() && !b".-/_+%@".contains(byte);
+        let before = &self.text[..digit];
+        let is_start = start == digit && before.last().is_none_or(is_free);
+        if !self.kinds.has(Kind::Phone) || !is_start || self.text[digit] != b'0' {
+            return None;
+        }
+        let (digits, end) = self.dialled(digit)?;
+        if self
+            .text
+            .get(end)
+            .is_some_and(|byte| !is_free(byte) && *byte != b'.')
+        {
+            return None;
+        }
+        let mut groups = self.text[digit..end]
+            .split(|byte| !byte.is_ascii_digit())
+            .filter(|group| !group.is_empty());
+        let signs = self.text[digit..end]
+            .iter()
+            .filter(|byte| !byte.is_ascii_digit());
+        let is_code = groups
+            .next()
+            .is_some_and(|code| (2..=5).contains(&code.len()) && code[1] != b'0');
+        let mut rest = groups.peekable();
+        let written = &self.text[digit..end];
+        let is_date = written.len() >= 10
+            && !written[2].is_ascii_digit()
+            && !written[5].is_ascii_digit()
+            && matches!(&written[6..10], [b'1', b'9', a, b] | [b'2', b'0', a, b] if a.is_ascii_digit() && b.is_ascii_digit());
+        let fits = is_code
+            && !is_date
+            && rest.peek().is_some()
+            && rest.all(|group| group.len() >= 2)
+            && signs.into_iter().all(|sign| b" -/)".contains(sign))
+            && (9..=11).contains(&digits.len())
+            && !is_filler(&digits);
+        fits.then(|| {
+            sink.hit(Hit {
+                kind: Kind::Phone,
+                start: digit,
+                end,
+                strength: Strength::Possible,
+            });
+            end
+        })
     }
 
     /// Whether there are eight digits from here on, with few signs between them.

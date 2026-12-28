@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::detect::{Hit, Sink, Strength};
 use crate::kind::{Kind, Kinds};
+use crate::shown::shown;
 
 /// Places that are counted apart. What is in others is counted as text.
 const MOST_PLACES: usize = 100_000;
@@ -23,7 +24,7 @@ const MOST_REMEMBERED: usize = 64;
 /// Where in a file something is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Place {
-    /// In the name of the file.
+    /// In the name of the file or directory.
     Name,
     /// In the text.
     Text,
@@ -301,6 +302,10 @@ pub(crate) enum Reason {
     Format(&'static str),
     Binary,
     TextEnds,
+    /// Something in an archive that its list does not name.
+    Unlisted,
+    /// A link, or something else that says where the content is.
+    Elsewhere(&'static str),
     TooDeep,
     TooLarge,
     TooMuch,
@@ -320,6 +325,8 @@ impl Reason {
             Self::Format(_) => "format",
             Self::Binary => "binary",
             Self::TextEnds => "text_ends",
+            Self::Unlisted => "unlisted",
+            Self::Elsewhere(_) => "elsewhere",
             Self::TooDeep => "too_deep",
             Self::TooLarge => "too_large",
             Self::TooMuch => "too_much",
@@ -332,14 +339,16 @@ impl Reason {
 impl std::fmt::Display for Reason {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Failed(error) => error,
+            // It can have the path in it.
+            Self::Failed(error) => return formatter.write_str(&shown(error.as_bytes())),
             Self::Encrypted => "encrypted",
             Self::Damaged => "damaged, and read up to there",
-            Self::Format(format) => format,
-            Self::Binary => "not text and not a known format. Only the loose text in it was read",
-            Self::TextEnds => {
-                "text that goes on as something else. Only the loose text in it was read"
+            Self::Format(what) | Self::Elsewhere(what) => what,
+            Self::Unlisted => {
+                "has something between its files that its list does not name, and that was not read"
             }
+            Self::Binary => "not text and not a known format. Only the loose text in it was read",
+            Self::TextEnds => "has parts that are not text. Only the loose text in them was read",
             Self::TooDeep => "too many archives inside each other",
             Self::TooLarge => "too large to hold in memory",
             Self::Fault => "not understood, because of a fault in personsweep. Please report it",
@@ -354,6 +363,13 @@ impl std::fmt::Display for Reason {
 mod tests {
     use super::*;
     use crate::detect::{Context, scan};
+
+    #[test]
+    fn an_error_of_the_system_hides_values() {
+        let shown =
+            Reason::Failed("no such file: /backup/klant 999900055/x".to_owned()).to_string();
+        assert_eq!(shown, "no such file: /backup/klant *********/x");
+    }
 
     fn tally(lines: &[String]) -> Vec<Finding> {
         let (mut tally, slot) = (Tally::default(), Slot::default());

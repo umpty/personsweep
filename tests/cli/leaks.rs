@@ -3,7 +3,7 @@
 
 use super::{Place, TABLE};
 
-const VALUES: [&str; 14] = [
+const VALUES: [&str; 24] = [
     "999900055",
     "9999.00.055",
     "NL73TEST0000000123",
@@ -18,10 +18,24 @@ const VALUES: [&str; 14] = [
     "ada.kestrel%40made-up-mail.eu",
     "8803200016",
     "1237 010180",
+    "06-12345678",
+    "+31612345678",
+    "X-9900001-L",
+    "ZRK QBB 01A01 Z999I",
+    "99.000.001C",
+    "NL 73 TEST 0000 0001 23",
+    "ada@localhost",
+    "klantNL73TEST0000000123",
+    "backup-ada.kestrel@made-up-mail.eu-2026",
+    "bank_4000000000000101_x",
 ];
 
-/// Runs of four letters or digits of a value.
+/// Runs of five letters or digits of a value, without the words around it.
 fn parts(value: &str) -> Vec<String> {
+    let value = value
+        .trim_start_matches("klant")
+        .trim_start_matches("backup-")
+        .trim_end_matches("-2026");
     let plain: Vec<char> = value.chars().filter(char::is_ascii_alphanumeric).collect();
     plain.windows(5).map(|part| part.iter().collect()).collect()
 }
@@ -52,6 +66,12 @@ fn no_part_of_a_value_is_shown() {
             &["scan", value],
             &["scan", "--json", "--kinds", value, "."],
             &["scan", "--exclude", value, "--output", "nope/x", "."],
+            &["scan", "--threads", value, "."],
+            &["scan", "--max-unpacked", value, "."],
+            &["scan", "--accept", value, "."],
+            &["scan", "--output", &format!("{name}/no/x"), "."],
+            &["scan", &format!("--{value}")],
+            &["man", value],
             &[value],
         ] {
             let run = place.run(arguments);

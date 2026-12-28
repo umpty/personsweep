@@ -18,12 +18,15 @@ use gix_odb::store::init::Options;
 use crate::detect::{self, Context};
 use crate::fault::guarded;
 use crate::finding::{Finding, Place, Position, Reason, Slot, Tally};
+use crate::memory::Share;
 use crate::open::{self, Commit, Name, Report, STACK, Settings};
 
-/// The largest version of a file that is read. All of it has to be in memory.
-const LARGEST: u64 = 1 << 30;
 /// Memory for one object that the repository says it needs.
-const LARGEST_ALLOCATION: usize = 2 << 30;
+const LARGEST_ALLOCATION: usize = 512 << 20;
+/// Memory for the objects that others are made of, for all threads together.
+const CACHE: usize = 96 << 20;
+/// A buffer that is larger is not kept for the next object.
+const LARGEST_KEPT: usize = 8 << 20;
 /// Versions that wait for a thread.
 const WAITING: usize = 512;
 const DEEPEST: usize = 512;
@@ -103,6 +106,58 @@ fn is_listed(pack: &Path, hash: gix_hash::Kind) -> io::Result<bool> {
     Ok(is_whole && header.starts_with(b"PACK") && counts.ends_with(&header[8..]))
 }
 
+/// What is in the directory with objects and is none of the files that Git reads
+/// there, such as a pack that was never finished.
+fn leftovers(repository: &Path) -> Vec<PathBuf> {
+    let objects = repository.join("objects");
+    let mut found = Vec::new();
+    let mut waiting = vec![objects.clone()];
+    while let Some(directory) = waiting.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => waiting.push(path),
+                Ok(kind) if kind.is_file() => {
+                    let inside = path.strip_prefix(&objects).unwrap_or(&path);
+                    if !is_of_git(&inside.to_string_lossy().replace('\\', "/")) {
+                        found.push(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Whether Git itself reads a file with this name among the objects.
+fn is_of_git(name: &str) -> bool {
+    let is_hash =
+        |part: &str| part.len() >= 38 && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let Some((directory, file)) = name.split_once('/') else {
+        return false;
+    };
+    let (stem, end) = file.rsplit_once('.').unwrap_or((file, ""));
+    match directory {
+        "info" => {
+            matches!(
+                file,
+                "packs" | "alternates" | "http-alternates" | "commit-graph"
+            ) || file.starts_with("commit-graphs/")
+        }
+        "pack" => {
+            let is_pack = stem.strip_prefix("pack-").is_some_and(is_hash);
+            let ends = ["pack", "idx", "rev", "mtimes", "bitmap", "keep", "promisor"];
+            is_pack && ends.contains(&end) || file.starts_with("multi-pack-index")
+        }
+        _ => directory.len() == 2 && u8::from_str_radix(directory, 16).is_ok() && is_hash(file),
+    }
+}
+
 struct Version {
     /// Counted from the oldest.
     number: u64,
@@ -132,6 +187,9 @@ pub(crate) fn read(repository: &Path, settings: Settings, threads: usize) -> Rep
     let file: Arc<Path> = Arc::from(file);
     let mut report = Report::default();
     let result = guarded(|| read_all(repository, &file, settings, threads, &mut report));
+    for path in leftovers(repository) {
+        report.add(open::read_file(&path, settings));
+    }
     let reason = match result {
         Some(Ok(())) => return report,
         Some(Err(reason)) => reason,
@@ -172,13 +230,13 @@ fn read_all(
     let found = thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             let (store, waiting, results) = (store.clone(), &waiting, results.clone());
-            let worker = move || work(store, waiting, &results, settings);
+            let cache = CACHE / threads.max(1);
+            let worker = move || work(store, repository, waiting, &results, (settings, cache));
             let started = thread::Builder::new()
                 .stack_size(STACK)
                 .spawn_scoped(scope, worker);
             started.expect("the system gives a thread");
         }
-        drop(results);
         let collector = scope.spawn(move || collect(&reports));
         let mut walk = Walk {
             store: &store,
@@ -187,6 +245,10 @@ fn read_all(
             versions: &versions,
             missing: 0,
             number: 0,
+            results,
+            settings,
+            names: HashSet::new(),
+            repository,
         };
         for (_, commit, tree) in &all.commits {
             let id: Arc<str> = Arc::from(commit.to_string());
@@ -204,6 +266,7 @@ fn read_all(
             }
         }
         all.missing += walk.missing;
+        drop(walk);
         drop(versions);
         collector.join().map_err(|_| Reason::Damaged)
     })?;
@@ -347,6 +410,11 @@ struct Walk<'walk> {
     versions: &'walk mpsc::SyncSender<Version>,
     missing: u64,
     number: u64,
+    results: Sender<(u64, Report)>,
+    settings: Settings,
+    /// The paths whose name was looked at.
+    names: HashSet<Vec<u8>>,
+    repository: &'walk Path,
 }
 
 impl Walk<'_> {
@@ -368,15 +436,20 @@ impl Walk<'_> {
                 self.missing += 1;
                 return;
             };
-            if entry.mode.is_commit() {
-                // A submodule has a repository of its own.
-                continue;
-            }
             let length = path.len();
             if length > 0 {
                 path.push(b'/');
             }
             path.extend_from_slice(entry.filename);
+            if !self.names.contains(path.as_slice()) {
+                self.names.insert(path.clone());
+                self.name(path, commit, entry.mode.is_commit());
+            }
+            if entry.mode.is_commit() {
+                // A submodule has a repository of its own.
+                path.truncate(length);
+                continue;
+            }
             let id = entry.oid.to_owned();
             if entry.mode.is_tree() {
                 self.tree(&id, commit, path, depth + 1);
@@ -392,6 +465,40 @@ impl Walk<'_> {
         }
     }
 
+    /// Looks at a name that is new, whatever its content is.
+    fn name(&mut self, path: &[u8], commit: &Arc<str>, is_submodule: bool) {
+        let mut name = Name::new(Arc::clone(self.file));
+        name.commit = Some(Commit {
+            path: Some(Arc::from(path)),
+            id: Arc::clone(commit),
+            is_known: true,
+        });
+        let mut report = open::read_name(&name, self.settings);
+        if is_submodule && !self.has_submodule(path) {
+            let reason = Reason::Elsewhere(
+                "a submodule that is not here. git submodule update --init gets it",
+            );
+            report.unread.push((name, reason));
+        }
+        if !report.findings.is_empty() || !report.unread.is_empty() || report.examples > 0 {
+            _ = self.results.send((self.number, report));
+            self.number += 1;
+        }
+    }
+
+    /// Whether the repository of a submodule is in the working tree or next to the
+    /// objects of this one.
+    fn has_submodule(&self, path: &[u8]) -> bool {
+        let path = String::from_utf8_lossy(path);
+        self.file.join(&*path).join(".git").exists()
+            || self
+                .repository
+                .join("modules")
+                .join(&*path)
+                .join("HEAD")
+                .exists()
+    }
+
     fn send(&mut self, id: ObjectId, commit: Commit) {
         let mut name = Name::new(Arc::clone(self.file));
         name.commit = Some(commit);
@@ -404,12 +511,14 @@ impl Walk<'_> {
 
 fn work(
     store: HandleArc,
+    repository: &Path,
     waiting: &Mutex<Receiver<Version>>,
     results: &Sender<(u64, Report)>,
-    settings: Settings,
+    (settings, cache): (Settings, usize),
 ) {
     let mut store = store;
-    store.set_pack_cache(|| Box::new(gix_pack::cache::lru::StaticLinkedList::<64>::default()));
+    store
+        .set_pack_cache(move || Box::new(gix_pack::cache::lru::StaticLinkedList::<64>::new(cache)));
     let mut buffer = Vec::new();
     loop {
         let version = waiting
@@ -420,7 +529,11 @@ fn work(
             return;
         };
         let read = guarded(|| content(&store, &id, &name, &mut buffer, settings));
-        let report = read.unwrap_or_else(|| failed(&name, Reason::Damaged));
+        let mut report = read.unwrap_or_else(|| failed(&name, Reason::Damaged));
+        report.resolve(|id| stored(repository, id).exists());
+        if buffer.capacity() > LARGEST_KEPT {
+            buffer = Vec::new();
+        }
         _ = results.send((number, report));
     }
 }
@@ -439,15 +552,24 @@ fn content(
     buffer: &mut Vec<u8>,
     settings: Settings,
 ) -> Report {
-    match store.header(id) {
-        Ok(header) if header.size() > LARGEST => return failed(name, Reason::TooLarge),
-        Ok(_) => {}
-        Err(_) => return failed(name, Reason::Missing(1)),
-    }
+    let share = Share::default();
+    let Ok(header) = store.header(id) else {
+        return failed(name, Reason::Missing(1));
+    };
+    // Twice, for the object and the one that it is made of.
+    let Ok(_lease) = share.take(header.size().saturating_mul(2)) else {
+        return failed(name, Reason::TooLarge);
+    };
     match store.try_find(id, buffer) {
         Ok(Some(data)) => {
             let size = data.data.len() as u64;
-            open::read_stream(name, &mut io::Cursor::new(data.data), size, settings)
+            open::read_stream(
+                name,
+                &mut io::Cursor::new(data.data),
+                size,
+                settings,
+                share.clone(),
+            )
         }
         _ => failed(name, Reason::Damaged),
     }
@@ -539,4 +661,57 @@ pub(crate) fn pointer(path: &Path) -> Option<PathBuf> {
         .filter(|text| text.len() < 8192)?;
     let target = text.strip_prefix("gitdir:")?.trim();
     Some(path.parent()?.join(target))
+}
+
+/// Where Git LFS keeps large content in a repository.
+fn stored(repository: &Path, id: &str) -> PathBuf {
+    repository
+        .join("lfs/objects")
+        .join(&id[..2])
+        .join(&id[2..4])
+        .join(id)
+}
+
+/// Where the content of a file is that only points to it, in the repository that
+/// the file belongs to.
+pub(crate) fn pointed(file: &Path, id: &str) -> Option<PathBuf> {
+    let file = file.canonicalize().ok()?;
+    let repository = file.ancestors().skip(1).find_map(|directory| {
+        let git = directory.join(".git");
+        if git.is_dir() {
+            Some(git)
+        } else {
+            pointer(&git)
+        }
+    })?;
+    Some(stored(&repository, id)).filter(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_files_that_git_reads() {
+        let hash = "a".repeat(40);
+        for name in [
+            format!("aa/{}", &hash[2..]),
+            format!("pack/pack-{hash}.pack"),
+            format!("pack/pack-{hash}.idx"),
+            "info/commit-graphs/commit-graph-chain".to_owned(),
+            "pack/multi-pack-index".to_owned(),
+        ] {
+            assert!(is_of_git(&name), "{name}");
+        }
+        for name in [
+            "pack/tmp_pack_x1B2",
+            "aa/tmp_obj_x",
+            "notes.txt",
+            "pack/pack-x.pack",
+            "zz/aa",
+            "info/bsn.csv",
+        ] {
+            assert!(!is_of_git(name), "{name}");
+        }
+    }
 }

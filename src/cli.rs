@@ -84,7 +84,7 @@ struct Scan {
     /// Write the result to this file, which only you can read
     #[arg(long, short, value_name = "FILE")]
     output: Option<PathBuf>,
-    /// How much one file may unpack to, such as 20G. By default 1000 times its size, and at least 1G
+    /// How much one file may unpack to, such as 20G. By default 1100 times its size, and at least 256M
     #[arg(long, value_name = "SIZE", value_parser = size)]
     max_unpacked: Option<u64>,
     /// How many files are read at the same time
@@ -159,6 +159,8 @@ pub fn main() -> ExitCode {
 
 /// Writes a message to stderr. There is nowhere to report a failure to do so.
 fn complain(message: &str) {
+    let message = masked(message.as_bytes());
+    let message = String::from_utf8_lossy(&message);
     let _ = writeln!(io::stderr(), "personsweep: {message}");
 }
 

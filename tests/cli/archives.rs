@@ -97,7 +97,7 @@ fn what_cannot_be_read_is_named() {
         ("seven.7z", "seven.7z", "format"),
         ("ppmd.zip", "ppmd.zip!/users.csv", "format"),
         ("deflate64.zip", "deflate64.zip!/users.csv", "format"),
-        ("window.csv.zst", "window.csv.zst", "format"),
+        ("window.csv.zst", "window.csv.zst", "too_large"),
         ("old.csv.lzma", "old.csv.lzma", "binary"),
         ("prefix.zip.bin", "prefix.zip.bin", "binary"),
         ("cut.zip", "cut.zip", "damaged"),
@@ -110,7 +110,9 @@ fn what_cannot_be_read_is_named() {
             (&unread[0]["path"], &unread[0]["reason"]),
             (&path.into(), &reason.into())
         );
-        assert_eq!(run.code, Some(3), "{name}");
+        // Of the archive with something in front of it the loose text is read.
+        let expected = if name == "prefix.zip.bin" { 1 } else { 3 };
+        assert_eq!(run.code, Some(expected), "{name}");
         assert_eq!(run.of("summary")[0]["complete"], false);
         assert!(run.err.contains(path), "{name}: {}", run.err);
     }
@@ -134,6 +136,23 @@ fn a_file_that_unpacks_to_too_much_is_stopped() {
     let run = place.run(&["scan", "--json", "--max-unpacked", "50M", "zeros.gz.gz"]);
     assert_eq!(run.of("not_read")[0]["reason"], "too_much");
     assert_eq!(run.code, Some(3));
+}
+
+/// Each block of bzip2 has a sum, and the end has one of all blocks together. Only
+/// that one tells that a whole block is gone.
+#[test]
+fn the_sum_of_a_whole_bzip2_file_is_checked() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/archives");
+    let place = Place::new();
+    for name in ["bzip2.csv.bz2", "large.csv.bz2"] {
+        let mut content = std::fs::read(directory.join(name)).expect("the file is read");
+        let at = content.len() - 3;
+        content[at] ^= 1;
+        place.write(name, content);
+        let run = place.run(&["scan", "--json", name]);
+        assert_eq!(run.of("not_read")[0]["reason"], "damaged", "{name}");
+        assert!(!run.of("finding").is_empty(), "{name}");
+    }
 }
 
 /// Every byte of an archive changed or cut off: never a crash, and what is lost
@@ -221,8 +240,8 @@ fn documents_are_read() {
     assert_eq!(
         found,
         [
-            "numeric.xlsx!/xl/worksheets/sheet1.xml | text | nl-bsn 30",
-            "numeric.xlsx!/xl/worksheets/sheet1.xml | text | email 30"
+            "numeric.xlsx!/xl/worksheets/sheet1.xml | column 2 (BSN) | nl-bsn 30",
+            "numeric.xlsx!/xl/worksheets/sheet1.xml | column 3 (mail) | email 30"
         ]
     );
 }

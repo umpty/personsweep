@@ -14,6 +14,7 @@ use super::{FOUND, Failure, Scan, UNFINISHED, complain};
 use crate::accept::Accepted;
 use crate::finding::{Certainty, Finding, Reason};
 use crate::kind::Kinds;
+use crate::memory::Share;
 use crate::open::{self, Name, Report, Settings};
 use crate::run::{News, Passed, Plan, run as run_plan};
 
@@ -66,14 +67,7 @@ pub(super) fn run(scan: &Scan) -> Result<u8, Failure> {
         most_unpacked: scan.max_unpacked,
     };
     let excluded = excluded(&scan.exclude)?;
-    let threads = scan.threads.map_or_else(
-        || {
-            thread::available_parallelism()
-                .map_or(4, usize::from)
-                .min(MOST_THREADS)
-        },
-        usize::from,
-    );
+    let threads = scan.threads.map_or_else(usual_threads, usize::from);
     let out = match &scan.output {
         Some(path) => Output::file(path)?,
         None => Output::stdout(),
@@ -119,7 +113,14 @@ pub(super) fn run(scan: &Scan) -> Result<u8, Failure> {
     };
     if !input.is_empty() {
         let name = Name::new(Path::new("-"));
-        let report = open::read_stream(&name, &mut io::stdin().lock(), 0, settings);
+        let mut report = open::read_stream(
+            &name,
+            &mut io::stdin().lock(),
+            0,
+            settings,
+            Share::default(),
+        );
+        report.resolve(|_| false);
         take(report, &mut total)?;
     }
     let plan = Plan {
@@ -151,6 +152,12 @@ pub(super) fn run(scan: &Scan) -> Result<u8, Failure> {
         (false, 0) => 0,
         (false, _) => UNFINISHED,
     })
+}
+
+fn usual_threads() -> usize {
+    thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(MOST_THREADS)
 }
 
 fn excluded(patterns: &[String]) -> Result<GlobSet, Failure> {

@@ -61,7 +61,7 @@ personsweep scan --json --output result.jsonl backup  # one object for each find
 | 0 | Nothing was found that is certainly personal data, and everything was read |
 | 1 | Personal data was found |
 | 2 | Wrong usage |
-| 3 | Nothing was found, and something could not be read. It is named |
+| 3 | Nothing was found, and something was not read, such as a PDF or what a link leads to. It is named |
 
 ### What it finds
 
@@ -71,17 +71,30 @@ It does not look for names, street addresses, dates of birth, passport numbers o
 
 ### Where it looks
 
-- Text of any kind, also in UTF-16, and documents that are zip archives, such as `.docx` and `.xlsx`.
+- Text of any kind, also in UTF-16.
+- Documents and spreadsheets that are zip archives, such as `.docx`, `.pptx`, `.xlsx` and `.ods`, with their tables by column.
 - Dumps of MySQL, MariaDB, PostgreSQL, SQLite and SQL Server, by table and column. Files with columns.
 - gzip, bzip2, xz, zstd, zip and tar, also inside each other.
 - Git repositories: every version of every file that is still in there, also what is in no commit any more. That needs no Git, and nothing of the repository is run.
-- The names of files.
+- The names of files and directories, also those that a file once had in a repository.
 
-PDF, databases as files, 7z, RAR and everything that is encrypted are named as not read. For a SQLite database and for `pg_dump -Fc` it prints the command that makes text of it. Pictures, sound, films, fonts and programs are counted. Text that is encoded inside other text, such as the attachments of a mail, is not decoded, and in files with columns of a fixed width a number that touches the next word is not seen.
+What is not read is named: PDF, databases as files, 7z, RAR, everything that is encrypted, parts of a file that are not text, submodules and content of Git LFS that are not there, and links to files elsewhere. For a SQLite database and for `pg_dump -Fc` and `-Ft` it prints the command that makes text of it.
+
+### What it does not see
+
+- What is in pictures, sound, films, fonts and programs, or behind their end. They are only counted.
+- Text that is encoded inside other text, such as the attachments of a mail.
+- In files with columns of a fixed width, a number that touches the next word. The names above such columns, and those of a table in HTML, do not count as labels.
+- A value that goes on in the next line.
+- A phone number without a plus and without a label, unless it starts with a zero and has signs in it, as `06-12345678`. Then it is possible.
+- The names of the columns when they stand below the twentieth row, or next to another table.
+- Names of branches in a repository with a reftable.
 
 ### Sure and possible
 
 One in eleven numbers of nine digits is a valid Dutch BSN, so a number alone says little. It is sure when a label says what it is, as in `bsn=` or a column with that name, when nearly all numbers of a column pass the check, or when nothing else has its form, as with an IBAN. Others are possible: they are counted, `--possible` lists them, and they do not change the exit code.
+
+A phone number is sure behind a label, behind a word such as `to` or `call` when it has a plus, and when nearly a whole column has them. A number of nine digits that starts with an 8 is only a BSN with a label, because the RSIN of an organization starts so and has the same check.
 
 A mail address is sure in a table, behind a label and in a line with a time. Those of authors and those like `info@` are possible. Addresses at `example.com` and numbers that banks and governments print as examples are counted apart.
 
@@ -109,14 +122,14 @@ Without a label Danish numbers are never sure, because they have no check digit 
 
 | Numbers that belong to nobody | Reported as sure | As possible |
 |---|---|---|
-| 24 million in tables: orders, barcodes, times, sessions and more | 0 | 1 |
-| As many of the same sorts in a log | 0 | 1.8 million |
+| 31 million in tables: orders, barcodes, times, places, sessions, messages and more | 0 | 6.8 million |
+| The same sorts in a log | 0 | 6.8 million |
 
 In the source of Cargo, Django, Git, Nextcloud and Symfony, 460 MB, the only national numbers, bank accounts and cards that were reported as sure are in the test of a program that checks IBANs. Mail addresses in tests and phone numbers in examples are reported there too.
 
-The made up sets have what we thought of. Real files have more, so look at what is found, and do not take an empty result as proof.
+These 31 sorts are the ones that we thought of, a million of each, and other sorts can do worse. Real files have more, so look at what is found, and do not take an empty result as proof.
 
-On one thread of a worker of GitHub, a log of 1 GB takes 13 seconds and a dump or a CSV file 11 seconds, with 6 MB of memory. Several files are read at the same time.
+On one thread of a worker of GitHub, a log of 1 GB takes 11 seconds, a CSV file 10 seconds and a dump 7 seconds, with 7 MB of memory. Several files are read at the same time. Archives inside archives are held in memory: twelve files with 150 MB each in them, read at once, take less than 800 MB together on Linux.
 
 ## Development
 

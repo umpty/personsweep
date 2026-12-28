@@ -270,11 +270,11 @@ fn submodules_and_second_working_trees_are_read_once() {
         (2.into(), "")
     );
     // Its history is somewhere else.
+    let run = place.run(&["scan", "second"]);
     assert!(
-        place
-            .run(&["scan", "second"])
-            .out
-            .contains("1 link to somewhere else")
+        run.err.contains("somewhere else\n    second/.git"),
+        "{}",
+        run.err
     );
 }
 

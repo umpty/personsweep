@@ -10,7 +10,7 @@ Exit codes:
   0  nothing was found that is certainly personal data, and everything was read
   1  personal data was found
   2  wrong usage
-  3  nothing was found, and something could not be read";
+  3  nothing was found, and something was not read. It is named";
 
 pub(super) const KINDS_HELP: &str = "\
 The first word is the name for --kinds, for the JSON and for the file with
@@ -19,15 +19,18 @@ accepted findings.";
 pub(super) const SCAN_HELP: &str = "\
 Reads text in UTF-8, UTF-16 and older encodings, dumps of MySQL, MariaDB,
 PostgreSQL, SQLite and SQL Server, files with columns, and documents that are
-zip archives, such as .docx and .xlsx. It opens gzip, bzip2, xz, zstd, zip and
-tar, also inside each other. Nothing is unpacked to the disk, changed or sent.
+zip archives, such as .docx, .xlsx and .ods, with their tables by column. It
+opens gzip, bzip2, xz, zstd, zip and tar, also inside each other. Nothing is
+unpacked to the disk, changed or sent.
 
 No value is shown, not even a part of one: only the place where it is. Names of
-files, tables and columns with something in them get stars, too.
+files, directories, tables and columns with something in them get stars, too, and
+so does every number of eight digits or more in them that is not a date.
 
 What is not read is named on the standard error, such as an encrypted archive, a
-PDF or a database file. Pictures, sound, films, fonts and programs are counted.
-Links are not followed, unless they are named on the command line.
+PDF, a database file, a part of a file that is not text, or a link to a file that
+is not in the directory. Links are only followed when they are named on the
+command line. Pictures, sound, films, fonts and programs are counted.
 
 A Git repository is read with every version of every file that it still has, also
 what is in no commit any more, and with the messages of commits and tags. Git is
@@ -43,6 +46,8 @@ Sure and possible:
     or when its form leaves no doubt, as with an IBAN or a card in four groups.
   A mail address is sure in a table, in a line with a time and behind a label.
   Those of authors and of a role, such as info@, are only possible.
+  A phone number needs a label such as phone= or, with a plus, a word such as to
+  or call. Others are possible, or sure when a whole column has them.
   Numbers that banks and governments print as examples are not reported, and
   neither are addresses at example.com and the like. They are counted.
 
@@ -64,8 +69,8 @@ With --json every line is one object. The field type says which:
   summary    version, files, bytes, sure, possible, accepted, examples, not_read,
              media, excluded, histories, histories_shallow, histories_left_out,
              links, devices, complete
-reason is failed, encrypted, damaged, format, binary, text_ends, too_deep,
-too_large, too_much, missing or fault. commit has id, and known says whether a
+reason is failed, encrypted, damaged, format, binary, text_ends, unlisted,
+elsewhere, too_deep, too_large, too_much, missing or fault. commit has id, and known says whether a
 commit has the content. Fields that say nothing are left out.
 
 Examples:
