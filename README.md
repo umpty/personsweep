@@ -111,28 +111,11 @@ reason = "Invented numbers"
 until = 2027-06-30
 ```
 
-### How well it does
+### What it can miss
 
-Measured on made up sets with a known answer, which `make accuracy` makes again. The right answers come from [python-stdnum](https://arthurdejong.org/python-stdnum/).
+It finds most but not all. A number in a column whose name says nothing is sometimes missed, Danish numbers without a label are never sure because they have no check digit, and many numbers that belong to nobody are reported as possible. Real files hold more than it knows, so look at what is found, and do not take an empty result as proof.
 
-| 9500 values, 500 of each of the 19 kinds | Found, and sure |
-|---|---|
-| In a log, in sentences and in JSON, with a label | more than 99.9 percent |
-| In a CSV file with a name above the column | more than 99.9 percent |
-| In a CSV file and in a dump where the column has a name that says nothing | 94.7 percent |
-
-Without a label Danish numbers are never sure, because they have no check digit any more.
-
-| Numbers that belong to nobody | Reported as sure | As possible |
-|---|---|---|
-| 31 million in tables: orders, barcodes, times, places, sessions, messages and more | 0 | 6.8 million |
-| The same sorts in a log | 0 | 6.8 million |
-
-In the source of Cargo, Django, Git, Nextcloud and Symfony, 460 MB, the only national numbers, bank accounts and cards that were reported as sure are in the test of a program that checks IBANs. Mail addresses in tests and phone numbers in examples are reported there too.
-
-These 31 sorts are the ones that we thought of, a million of each, and other sorts can do worse. Real files have more, so look at what is found, and do not take an empty result as proof.
-
-On one thread of a worker of GitHub, a log of 1 GB takes 11 seconds, a CSV file 10 seconds and a dump 7 seconds, with 7 MB of memory. Several files are read at the same time. Archives inside archives are held in memory: twelve files with 150 MB each in them, read at once, take less than 800 MB together on Linux.
+A file of 1 GB takes about 10 seconds with 7 MB of memory. Several files are read at the same time. Archives inside archives are held in memory: twelve files with 150 MB each in them, read at once, take less than 800 MB together on Linux.
 
 ## Development
 
